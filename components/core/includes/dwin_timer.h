@@ -14,8 +14,7 @@ esp_err_t  dwin_timer_set_periodic_event(uint8_t command,
                                 size_t sec, 
                                 int mode);
 void dwin_timer_set_new_command(uint8_t event_id);
-void periodic_timer_cb(void* arg);
-esp_err_t init_event_timer(void);
+esp_err_t dwin_timer_init(void);
 void remove_event_timer(void);
 void stop_event_timer(void);
 void dwin_timer_remove_periodic_event(uint8_t event_id);

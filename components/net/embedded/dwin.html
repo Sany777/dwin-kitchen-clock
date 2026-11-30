@@ -1,18 +1,19 @@
 <!DOCTYPE html>
 <html lang="en">
-  <meta http-equiv="Content-Type" content="text/html; charset=utf-8\" />
-  <link rel="shortcut icon" type="image/x-icon" href="favicon.ico" />
-  <link rel="stylesheet" href="style.css" type="text/css" />
-  <link rel="stylesheet" href="dwin.css" type="text/css" />
   <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="shortcut icon" type="image/x-icon" href="favicon.ico" />
+    <link rel="stylesheet" href="style.css" type="text/css" />
+    <link rel="stylesheet" href="dwin.css" type="text/css" />
     <title>Remote assistant</title>
   </head>
   <body>
     <header>
       <nav>
         <span>DWIN</span>
-        <a href="index.html">Portal ESP32</a>
-        <a href="aqua.html">Fun</a>
+        <a href="index.html">Огляд</a>
+        <a href="aqua.html">Акваріум</a>
         <input type="button" onclick="sendHello()" value="Handshake" />
         <input type="button" onclick="reloadPage()" value="Reset" />
         <button id="exit" onclick="serverExit()">Quit</button>

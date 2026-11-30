@@ -1,23 +1,43 @@
-<!DOCTYPE html>
-<html lang="en">
-  <link rel="shortcut icon" type="image/x-icon" href="favicon.ico" />
-  <link rel="stylesheet" href="style.css" type="text/css" />
-  <link rel="stylesheet" href="aqua.css" type="text/css" />
-  <head>
-    <title>Remote assistant</title>
-  </head>
-  <body>
-    <header>
-      <nav>
-        <span>Aquaportal</span>
-        <a href="index.html">ESP32</a>
-        <a href="dwin_portal.html">DWIN</a>
-        <button id="exit" onclick="serverExit()">Quit</button>
-      </nav>
-    </header>
-    <div class="content" id="aquarium"></div>
-    <script src="script.js"></script>
-    <script src="aqua.js"></script>
-    <footer>2023</footer>
-  </body>
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Акваріум · Kitchen Clock</title>
+  <link rel="icon" href="favicon.ico">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="aqua.css">
+</head>
+<body class="portal">
+  <header><nav aria-label="Розділи">
+    <a href="index.html">Огляд</a>
+    <a href="index.html#preferences">Налаштування</a>
+    <a href="aqua.html" aria-current="page">Акваріум</a>
+    <a href="dwin.html">DWIN</a>
+  </nav></header>
+  <main>
+    <section data-dashboard>
+      <div class="portal-hero">
+        <h1>Акваріум</h1>
+        <p data-dash="connection" role="status">Завантаження стану…</p>
+      </div>
+      <div id="aquarium" data-light="day" aria-hidden="true">
+        <span class="fish"></span><span class="fish"></span><span class="fish"></span>
+        <span class="fish"></span><span class="fish"></span>
+      </div>
+      <div class="aquarium-info">
+        <span>Час <strong data-dash="clock">—</strong></span>
+        <span>Кімната <strong data-dash="room">—</strong> <small data-dash="room-age"></small></span>
+        <span data-dash="timer">—</span>
+      </div>
+      <div class="aquarium-controls">
+        <button id="aqua-pause" type="button">Призупинити</button>
+        <label>Швидкість <select id="aqua-speed"><option value="0.55">Повільно</option><option value="1">Звичайно</option><option value="1.6">Швидко</option></select></label>
+        <label>Освітлення <select id="aqua-light"><option value="auto">Авто</option><option value="day">День</option><option value="night">Ніч</option></select></label>
+      </div>
+    </section>
+  </main>
+  <script src="script.js"></script>
+  <script src="aqua.js"></script>
+</body>
 </html>

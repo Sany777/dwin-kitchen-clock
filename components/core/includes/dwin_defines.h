@@ -12,15 +12,15 @@
 #define eur_State (main_data->cur_value.eur_state)
 
 /*for weather_data item*/
-#define weather_PIC (main_data->weather_data.weather_pic)
 #define sunrise_HOUR (main_data->weather_data.sunrise_hour)
 #define sunrise_MIN (main_data->weather_data.sunrise_min)
 #define sunset_HOUR (main_data->weather_data.sunset_hour)
 #define sunset_MIN (main_data->weather_data.sunset_min)
-#define time_ZONE (main_data->weather_data.timezone)
 #define PoP (main_data->weather_data.pop)
+#define weather_HUMIDITY (main_data->weather_data.humidity)
+#define weather_TEMP (main_data->weather_data.temp)
 #define temp_FEELS_LIKE (main_data->weather_data.feels_like)
-#define dt_TX (main_data->weather_data.dt_tx)
+#define weather_WIND (main_data->weather_data.wind_speed)
 #define temp_OUTDOOR (main_data->weather_data.outdoor)
 #define description_WEATHER (main_data->weather_data.description)
 /*for main_data instance*/
@@ -126,13 +126,9 @@
     while (0)
 
 /*TIMER*/
-#define timer_MIN (main_data->timer_data[INDEX_MIN_T])
 
-#define timer_SEC (main_data->timer_data[INDEX_SEC_T])
 
-#define timer_HOUR (main_data->timer_data[INDEX_HOUR_T])
 
-#define timer_DATA (main_data->timer_data)
 
 /*CHECK VALUE*/
 #define IS_DAY_WEEK(day_week) ((day_week) >= 0 && (day_week) < SIZE_WEEK)

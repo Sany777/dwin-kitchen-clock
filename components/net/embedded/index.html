@@ -1,27 +1,76 @@
-<!DOCTYPE html>
-<html lang="en">
-  <link rel="stylesheet" href="style.css" type="text/css" />
-  <link rel="shortcut icon" type="image/x-icon" href="favicon.ico" />
-  <link rel="stylesheet" href="setting.css" type="text/css" />
-  <head>
-    <title>Remote assistant</title>
-  </head>
-  <body id="body">
-    <header>
-      <nav>
-        <span>ESP32</span>
-        <a href="dwin.html">DWIN</a>
-        <a href="aqua.html">Fun</a>
-        <input type="button" onclick="updateTime()" value="Set time" />
-        <input type="button" onclick="getSetting()" value="Get settings" />
-        <input type="button" onclick="getInfo()" value="Get info" />
-        <button id="exit" onclick="serverExit()">Quit</button>
-      </nav>
-    </header>
-    <div id="modal" class="hide"></div>
-    <div class="setting_page" id="settings_forms"></div>
-    <footer>2023</footer>
-    <script src="script.js"></script>
-    <script src="setting.js"></script>
-  </body>
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Огляд · Kitchen Clock</title>
+  <link rel="icon" href="favicon.ico">
+  <link rel="stylesheet" href="style.css?v=2">
+</head>
+<body class="portal">
+  <header><nav aria-label="Розділи">
+    <a href="index.html" aria-current="page">Огляд</a>
+    <a href="#preferences">Налаштування</a>
+    <a href="aqua.html">Акваріум</a>
+    <a href="dwin.html">DWIN</a>
+  </nav></header>
+  <main>
+    <section id="overview" data-dashboard>
+      <div class="portal-hero">
+        <div><h1>Домашня панель</h1><strong class="portal-clock" data-dash="clock">—</strong></div>
+        <p data-dash="connection" role="status">Завантаження стану…</p>
+      </div>
+      <div class="portal-grid">
+        <article data-card="weather"><h2>Погода надворі</h2><p data-dash="weather">—</p><small data-dash="weather-age"></small></article>
+        <article data-card="room"><h2>У кімнаті</h2><p data-dash="room">—</p><small data-dash="room-age"></small></article>
+        <article data-card="events"><h2>Найближчі події</h2><ul data-dash="events"></ul></article>
+        <article data-card="rates"><h2>Курси до гривні</h2><p data-dash="rates">—</p><small data-dash="rates-age"></small></article>
+        <article data-card="timer"><h2>Кухонний таймер</h2><p data-dash="timer">—</p></article>
+        <article><h2>Пристрій</h2><p data-dash="device">—</p></article>
+      </div>
+    </section>
+    <section id="preferences" class="portal-settings">
+      <h2>Налаштування</h2>
+      <fieldset>
+        <legend>Вигляд у цьому браузері</legend>
+        <label>Тема <select id="portal-theme"><option value="auto">Системна</option><option value="dark">Темна</option><option value="light">Світла</option></select></label>
+        <label>Температура <select id="portal-units"><option value="c">°C</option><option value="f">°F</option></select></label>
+        <div class="portal-choices">
+          <label><input type="checkbox" data-portal-card="weather"> Погода</label>
+          <label><input type="checkbox" data-portal-card="room"> Кімната</label>
+          <label><input type="checkbox" data-portal-card="events"> Події</label>
+          <label><input type="checkbox" data-portal-card="rates"> Курси</label>
+          <label><input type="checkbox" data-portal-card="timer"> Таймер</label>
+        </div>
+      </fieldset>
+      <details>
+        <summary>Налаштування пристрою</summary>
+        <div class="portal-actions">
+          <button type="button" onclick="updateTime()">Синхронізувати час</button>
+          <button type="button" onclick="getSetting()">Зчитати налаштування</button>
+          <button type="button" onclick="getInfo()">Діагностика</button>
+          <button type="button" id="exit" onclick="serverExit()">Закрити портал</button>
+        </div>
+        <div class="setting_page" id="settings_forms"></div>
+      </details>
+      <details id="agenda-panel">
+        <summary>Редагувати події</summary>
+        <form id="agenda-form">
+          <p>До 12 подій за місцевим часом. Назва — до 24 друкованих символів ASCII.</p>
+          <fieldset id="agenda-controls" disabled>
+            <legend>Події</legend>
+            <div id="agenda-rows"></div>
+            <button type="button" id="agenda-add">Додати подію</button>
+            <button type="submit">Зберегти події</button>
+          </fieldset>
+          <button type="button" id="agenda-load">Зчитати з пристрою</button>
+          <p id="agenda-status" role="status"></p>
+        </form>
+      </details>
+    </section>
+  </main>
+  <div id="modal" class="hide" role="status"></div>
+  <script src="script.js?v=2"></script>
+  <script src="setting.js?v=3"></script>
+</body>
 </html>

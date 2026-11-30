@@ -1,10 +1,10 @@
 #include "dwin_help.h"
 #include "dwin_drivers.h"
 #include "dwin_timer.h"
-#include "math_utils.h"
+#include "freshness_utils.h"
 #include "string_utils.h"
 #include "esp_timer.h"
-#include <sys/time.h>
+#include <stdlib.h>
 bool notification_alarm(const dwin_data_t *main_data, 
                             const struct tm* cur_time, 
                             const bool alarm)
@@ -65,7 +65,22 @@ void show_screen(int32_t key, const void *data_send, const size_t size_data)
     if(size_data && data_send && size_data <= sizeof(to_send.data)){
         memcpy(to_send.data, data_send, size_data);
     }                              
-    xQueueSend(show_queue, &to_send, 200);
+    if (xQueueSend(show_queue, &to_send, 0) != pdTRUE) {
+        ESP_LOGW("DWIN", "Display queue full; dropped command %ld for screen %u",
+                 (long)key, to_send.screen_id);
+    }
+}
+
+uint8_t dwin_help_get_weather_picture(const dwin_data_t *main_data)
+{
+    xSemaphoreTake(dwin_data_mutex, portMAX_DELAY);
+    const int64_t updated_at = main_data->weather_data.updated_at_us;
+    const uint8_t picture = main_data->weather_data.weather_pic;
+    xSemaphoreGive(dwin_data_mutex);
+
+    return timestamp_is_fresh(updated_at, esp_timer_get_time(),
+                              CACHED_SCREEN_DATA_MAX_AGE_US)
+               ? picture : NO_WEATHER_PIC;
 }
 
 void wifi_dwin_set_timezone(int offset)
@@ -85,47 +100,28 @@ void wifi_dwin_set_timezone(int offset)
 }
 
 
-const uint16_t *dwin_help_get_y_points( const float *points, 
-                                const uint16_t number,
-                                const uint16_t height)
-{
-    if (number == 0 || number > MAX_DATA_LEN / sizeof(uint16_t)) {
-        return NULL;
-    }
-
-    uint16_t *mapped = (uint16_t *)(send_buf + MAX_DATA_LEN -
-                                    number * sizeof(uint16_t));
-    return map_float_series_to_y(points, number, height, mapped) ? mapped : NULL;
-}
-
-static void performTimeAction(struct tm* cur)
+void dwin_apply_time_brightness(const struct tm *local_time)
 {
     static bool night;
-    if(cur->tm_hour < 6){
-        if(!night){
-            dwin_set_brightness(30);
-            night = true;
-        }
-    } else if(night){
-        dwin_set_brightness(100);
-        night = false;
+    const bool is_night = local_time->tm_hour < 6;
+    if (is_night != night) {
+        dwin_set_brightness(is_night ? 30 : 100);
+        night = is_night;
     }
 }
 
-static void fixDay(struct tm* cur)
+void dwin_local_time(time_t timestamp, struct tm *local_time)
 {
-    cur->tm_wday = (cur->tm_wday+6)%SIZE_WEEK;
+    if (localtime_r(&timestamp, local_time) == NULL) {
+        *local_time = (struct tm){0};
+        return;
+    }
+    local_time->tm_wday = (local_time->tm_wday + 6) % SIZE_WEEK;
 }
 
-struct tm* wifi_dwin_get_time_tm(void)
+void wifi_dwin_get_time_tm(struct tm *local_time)
 {
-    static struct tm cur;
-    time_t time_now;
-    time(&time_now);
-    localtime_r(&time_now, &cur);
-    fixDay(&cur);
-    performTimeAction(&cur);
-    return &cur;
+    dwin_local_time(time(NULL), local_time);
 }
 
 void set_time_tv(struct timeval *tv)
@@ -137,8 +133,9 @@ void set_time_tv(struct timeval *tv)
 
 void set_dwin_clock()
 {
-    const struct tm* cur_tm = wifi_dwin_get_time_tm();
-    dwin_clock_set(cur_tm);
+    struct tm cur_tm;
+    wifi_dwin_get_time_tm(&cur_tm);
+    dwin_clock_set(&cur_tm);
 }
 
 void wifi_dwin_set_time_tm(struct tm *timeptr)

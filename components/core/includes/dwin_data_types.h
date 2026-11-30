@@ -1,12 +1,20 @@
 #pragma once
 
 #include "dwin_config.h"
+#include "agenda.h"
 #include "esp_event_base.h"
 #include "screen_keys.h"
 #include <stdint.h>
 #include <sys/queue.h>
 #include <time.h>
 
+
+typedef struct {
+    uint8_t command;
+    uint8_t symbol;
+} dwin_command_t;
+
+_Static_assert(sizeof(dwin_command_t) == 2U, "DWIN command queue uses two bytes");
 
 typedef struct {
     int32_t command;
@@ -45,7 +53,10 @@ enum {
     UNUSED_WIFI_PEER_RUNNING,
     IS_NIGHT,
     UNUSED_LOCAL_SENSOR_FLAG,
-    WRONG_API_KEY
+    WRONG_API_KEY,
+    LIGHT_THEME,
+    DWIN_RTC_RECEIVED,
+    WEATHER_PENDING
 };
 
 /*events bit*/
@@ -59,12 +70,14 @@ enum {
 #define BIT_SSID_FOUND (1 << SSID_FOUND)
 #define BIT_DENIED_STA (1 << WORK_AP)
 #define BIT_SNTP_WORK (1 << SNTP_WORK)
-#define BIT_TIMER_RUN (1 << TIMER_RUN)
 #define BIT_WEATHER_OK (1 << WEATHER_OK)
 #define BIT_IS_TIME (1 << IS_TIME)
 #define BIT_DWIN_RESPONSE_OK (1 << RESPONSE_OK)
 #define BIT_PROCESS (1 << PROCESS_DWIN)
-#define STORED_FLAGS (BIT_SOUNDS_ALLOW | BIT_SNTP_ALLOW | BIT_SECURITY)
+#define BIT_LIGHT_THEME (1 << LIGHT_THEME)
+#define BIT_DWIN_RTC_RECEIVED (1 << DWIN_RTC_RECEIVED)
+#define BIT_WEATHER_PENDING (1 << WEATHER_PENDING)
+#define STORED_FLAGS (BIT_SOUNDS_ALLOW | BIT_SNTP_ALLOW | BIT_SECURITY | BIT_LIGHT_THEME)
 
 typedef enum {
     INDEX_HOUR_T,
@@ -80,7 +93,6 @@ typedef enum {
     DATA_SSID,
     DATA_NOTIF,
     DATA_FLAGS,
-    END_DATA_IDENTEFIER_FOR_CICLE,
 } data_identification_t;
 
 typedef struct {
@@ -90,11 +102,15 @@ typedef struct {
     uint8_t sunset_hour;
     uint8_t sunset_min;
     /*receive time*/
-    uint8_t dt_tx;
+    uint8_t first_slot_hour;
+    int64_t first_slot_epoch;
     float outdoor;
     char description[LEN_BUF_DESCRIPTION];
     uint8_t pop[NUMBER_DATA_WEATHER];
+    uint8_t humidity[NUMBER_DATA_WEATHER];
+    float temp[NUMBER_DATA_WEATHER];
     float feels_like[NUMBER_DATA_WEATHER];
+    float wind_speed[NUMBER_DATA_WEATHER];
     int64_t updated_at_us;
 } weather_data_t;
 
@@ -132,12 +148,14 @@ typedef struct {
     uint8_t colors_interface[COLOR_INTERFACE_NUMBER];
     uint8_t notif_data[SIZE_NOTIFICATION];
     int8_t timer_data[SIZE_TIMER];
+    int64_t timer_deadline_us;
+    char agenda_text[AGENDA_TEXT_CAPACITY];
     timer_data_t *timers;
     weather_data_t weather_data;
     currency_t cur_value;
 } dwin_data_t;
 
-typedef void (*dwin_screen_handler_t)(dwin_data_t *, uint8_t, char);
+typedef void (*dwin_screen_handler_t)(dwin_data_t *, uint8_t, uint8_t);
 typedef void (*dwin_show_handler_t)(const dwin_data_t *, int32_t, void *);
 
 typedef struct {

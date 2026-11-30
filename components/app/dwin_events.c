@@ -4,6 +4,7 @@
 #include "dwin_services.h"
 #include "wifi_dwin.h"
 #include "dwin_drivers.h"
+#include "dwin_help.h"
 #include "esp_timer.h"
 uint8_t cur_screen_id;
 uint32_t cur_view_generation;
@@ -64,24 +65,48 @@ void check_net_data(dwin_data_t* main_data)
     }
 }
 
+static void dispatch_screen_command(dwin_data_t *data, uint8_t command, uint8_t symbol)
+{
+    if (command != KEY_TIMER_TICK && cur_screen_id != MAIN_SCREEN &&
+        cur_screen_id != TIMER_SCREEN && cur_screen_id != SERVER_SCREEN) {
+        dwin_timer_set_periodic_event(MAIN_SCREEN, DELAY_AUTOCLOSE, ONLY_ONCE);
+    }
+
+    xSemaphoreTake(dwin_display_mutex, portMAX_DELAY);
+    if (command == UPDATE_TIME_COMPLETE) {
+        struct tm local_time;
+        wifi_dwin_get_time_tm(&local_time);
+        dwin_apply_time_brightness(&local_time);
+    }
+    if (command == KEY_TIMER_TICK && data->timer_deadline_us > 0 && cur_screen_id != TIMER_SCREEN) {
+        screen_handler_timer(data, command, symbol);
+        if (cur_screen_id == MAIN_SCREEN) {
+            screen_handler_main(data, KEY_TIMER_TICK, 0U);
+        }
+    } else {
+        screen_handler(data, command, symbol);
+    }
+    xSemaphoreGive(dwin_display_mutex);
+}
+
 void task_direction(void *pv)
 {
-    uint8_t data_in[2] = {0}, command, symbol;
+    dwin_command_t input = {0};
     dwin_data_t *main_data = (dwin_data_t*)pv;
     cur_screen_id = MAIN_SCREEN;
     while(1) {
         if(xQueueReceive(direct_queue, 
-                            data_in,
+                            &input,
                             portMAX_DELAY) == pdTRUE)
         {
-            command = data_in[0];
-            symbol = data_in[1];
+            const uint8_t command = input.command;
+            const uint8_t symbol = input.symbol;
             ESP_LOGI("DWIN", "Dispatch touch command=0x%02x symbol=0x%02x screen=%u",
                      command, symbol, cur_screen_id);
-            if (command == SERVER_SCREEN) {
-                ESP_LOGI("DWIN", "Ignoring AP button; AP mode is disabled from the display");
-            } else if(KEY_IS_SERVICE_COMMAND(command)){
-                xQueueSend(service_queue, &command, 500);
+            if(KEY_IS_SERVICE_COMMAND(command)){
+                if (xQueueSend(service_queue, &command, 0) != pdTRUE) {
+                    ESP_LOGW("DWIN", "Service queue full; dropped command 0x%02x", command);
+                }
             } else if(KEY_IS_SET_TASK(command)){
                 ESP_LOGI("DWIN", "Switching screen %u -> %u",
                          cur_screen_id, command);
@@ -125,15 +150,7 @@ void task_direction(void *pv)
                          (long long)(close_us / 1000), (long long)(clear_us / 1000),
                          (long long)(picture_us / 1000), (long long)(init_us / 1000));
             } else {
-                if(cur_screen_id != MAIN_SCREEN 
-                        && cur_screen_id != TIMER_SCREEN 
-                        && cur_screen_id != SERVER_SCREEN)
-                {
-                    dwin_timer_set_periodic_event(MAIN_SCREEN, DELAY_AUTOCLOSE, ONLY_ONCE);
-                }
-                xSemaphoreTake(dwin_display_mutex, portMAX_DELAY);
-                screen_handler(main_data, command, symbol);
-                xSemaphoreGive(dwin_display_mutex);
+                dispatch_screen_command(main_data, command, symbol);
             }
         }
     }
@@ -150,9 +167,17 @@ void task_show(void *main_data)
                 data_in.screen_id >= START_SCREEN_TASK &&
                 data_in.screen_id < END_KEY_SCREEN_TASK) {
                 const int64_t render_started_us = esp_timer_get_time();
+                dwin_data_t snapshot;
+                if (dwin_data_mutex != NULL) {
+                    xSemaphoreTake(dwin_data_mutex, portMAX_DELAY);
+                    snapshot = *(const dwin_data_t *)main_data;
+                    xSemaphoreGive(dwin_data_mutex);
+                } else {
+                    snapshot = *(const dwin_data_t *)main_data;
+                }
                 dwin_show_handler_t handler =
                     screens_handlers[data_in.screen_id - START_SCREEN_TASK].show_handler;
-                handler(main_data, data_in.command, data_in.data);
+                handler(&snapshot, data_in.command, data_in.data);
                 const int64_t finished_us = esp_timer_get_time();
                 ESP_LOGI("DWIN", "Rendered screen=%u cmd=%ld queue=%lldms render=%lldms",
                          data_in.screen_id, (long)data_in.command,
@@ -176,6 +201,11 @@ void task_service(void *main_data)
     while(1) {
         if(xQueueReceive(service_queue, &key, portMAX_DELAY) == pdTRUE){
             switch(key){
+                case REQUEST_DWIN_RTC :
+                {
+                    dwin_clock_get();
+                    break;
+                }
                 case UPDATE_CURRENCY :
                 {
                     weather_client_get_currency(main_data);
@@ -209,8 +239,5 @@ void task_service(void *main_data)
 
 
 void vApplicationIdleHook(void)
-{ 
-    while (1) {
-
-    }
+{
 }

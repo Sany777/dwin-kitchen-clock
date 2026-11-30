@@ -33,6 +33,10 @@ static void test_rejects_invalid_or_insufficient_buffers_without_writing(void) {
                                        output, sizeof(output) - 1));
   assert(!format_notification_schedule(schedule, sizeof(schedule), SIZE_MAX, 2,
                                        output, sizeof(output)));
+  assert(!format_notification_schedule(schedule, sizeof(schedule), SIZE_MAX, 1,
+                                       output, sizeof(output)));
+  assert(!format_notification_schedule(schedule, sizeof(schedule), SIZE_MAX / 2,
+                                       1, output, sizeof(output)));
   assert(strcmp(output, "preserve") == 0);
 }
 

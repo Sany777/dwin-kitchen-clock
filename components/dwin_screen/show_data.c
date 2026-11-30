@@ -1,26 +1,5 @@
 #include "show_data.h"
 #include "dwin_drivers.h"
-static char static_send_buf[SIZE_SHOW_BUF];
-char *send_buf = static_send_buf;
-
-void
-show_data_print_hide_pwd(const char *pwd)
-{
-    size_t len = strnlen(pwd, MAX_STR_LEN);
-    while (len--) {
-        show_data_send_char('*');
-    }
-}
-
-void
-show_data_send_str(const char *format, ...)
-{
-    va_list args;
-    va_start(args, format);
-    vsnprintf(send_buf, MAX_DATA_LEN, format, args);
-    va_end(args);
-    dwin_uart_write(send_buf, strlen(send_buf));
-}
 
 /* SPECIAL SYMBOLS DWIN SCREEN*/
 #define CORNER_TOP_LEFT 1
@@ -56,6 +35,7 @@ show_data_send_in_frame(uint8_t row, const uint8_t column, const uint8_t font, c
     /*frame - 2 sides*/
     lines += 2;
     for (uint8_t pos_char = 0, line_str = 0, line = 0; line < lines; line++) {
+        dwin_uart_tx_begin();
         dwin_set_cursor(row++, column, color, font);
         if (line == 0 || line == lines - 1) {
             if (line == 0)
@@ -85,5 +65,6 @@ show_data_send_in_frame(uint8_t row, const uint8_t column, const uint8_t font, c
             show_data_send_char(LINE_VERTICAL);
         }
         dwin_print_end();
+        dwin_uart_tx_end();
     }
 }

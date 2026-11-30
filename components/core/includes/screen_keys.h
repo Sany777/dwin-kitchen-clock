@@ -9,7 +9,16 @@
 #define ORANGE 0xFD8F
 #define WHITE  0xFFFF
 #define BLACK  0x0000
-#define CAEN   0x0410
+#define CYAN   0x07FF
+#define SKY    0x3DFD
+#define INK    0x08A5
+#define SLATE_DARK  0x42AB
+#define GREEN_DARK  0x1407
+#define RED_DARK    0xB8E3
+#define AMBER_DARK  0xB281
+#define BLUE_DARK   0x1A7B
+#define TEAL_DARK   0x0354
+#define VIOLET_DARK 0x6199
 #define BLUE   0x001F
 #define GREY   0xC618
 #define VIOLET 0x841F
@@ -93,6 +102,7 @@ typedef enum Main_buttons{
 }task_key_t;
 
 #define START_SCREEN_TASK MAIN_SCREEN
+#define KEY_TIMER_TICK 0xE0U
 
 /* AREA KEYS*/
 #define KEY_START_AREA                  0X40
@@ -116,6 +126,8 @@ typedef enum {
     KEY_SNTP_TOGGLE,
     END_AREA_STATE
 } area_toggle_state_t;
+
+#define KEY_THEME_TOGGLE (KEY_TOGGLE_1 + 10)
 
 /* KEY BUTTON */
 enum buttons_and_events{
@@ -181,6 +193,8 @@ enum buttons_and_events{
     IS_NOTIFY, 
     NOT_NOTIFY,
     UPDATE_CURRENCY,
+    REQUEST_DWIN_RTC,
+    RECONNECT_STA,
     END_SERVICE_EVENTS
 };
 
@@ -210,5 +224,8 @@ typedef enum{
     CUSTOM_COLORS_PIC,
     MENU_PIC,
     INFO_PIC,
+    AP_PIC,
+    DETAILS_PIC,
+    DEVICE_INFO_PIC,
     END_LIST_PIC
 } picture_t;

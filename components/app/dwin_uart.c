@@ -28,12 +28,15 @@ handle_dwin_frame(const uint8_t *frame, size_t length)
             ESP_LOGW("Uart", "Ignoring short touch frame (%u bytes)", (unsigned)length);
             return;
         }
-        const uint16_t touch = (uint16_t)frame[INDEX_START_DATA_IN_RX] |
-                               ((uint16_t)frame[INDEX_START_DATA_IN_RX + 1] << 8);
+        const dwin_command_t touch = {
+            .command = frame[INDEX_START_DATA_IN_RX],
+            .symbol = frame[INDEX_START_DATA_IN_RX + 1],
+        };
         ESP_LOGI("Uart", "Touch received: command=0x%02x symbol=0x%02x",
-                 frame[INDEX_START_DATA_IN_RX], frame[INDEX_START_DATA_IN_RX + 1]);
+                 (unsigned)touch.command, (unsigned)touch.symbol);
         if (xQueueSend(direct_queue, &touch, pdMS_TO_TICKS(300)) != pdTRUE) {
-            ESP_LOGW("Uart", "Touch queue full; dropping event 0x%04x", touch);
+            ESP_LOGW("Uart", "Touch queue full; dropped command=0x%02x symbol=0x%02x",
+                     (unsigned)touch.command, (unsigned)touch.symbol);
         }
     } else if (frame[INDEX_IDENTIF_DATA_IN_RX] == KEY_GET_CLOCK) {
         if (length < 14) {
@@ -48,8 +51,11 @@ handle_dwin_frame(const uint8_t *frame, size_t length)
             .tm_min  = HEX_TO_DEC(frame[8]),
             .tm_sec  = HEX_TO_DEC(frame[9]),
         };
-        wifi_dwin_set_time_tm(&tm_time);
-        dwin_timer_set_new_command(UPDATE_TIME_COMPLETE);
+        if (tm_time.tm_year >= 123 && tm_time.tm_year < 223) {
+            struct timeval tv = {.tv_sec = mktime(&tm_time)};
+            set_time_tv(&tv);
+            xEventGroupSetBits(dwin_event_group, BIT_DWIN_RTC_RECEIVED);
+        }
     } else {
         xEventGroupSetBits(dwin_event_group, BIT_DWIN_RESPONSE_OK);
     }
@@ -100,12 +106,12 @@ void task_uart_event(void *pv)
         switch (event.type) {
         case UART_DATA: {
             const size_t requested = MIN((size_t)event.size, sizeof(buf_RX));
-            ESP_LOGI("Uart", "UART_DATA event: size=%u", (unsigned)event.size);
+            ESP_LOGD("Uart", "UART_DATA event: size=%u", (unsigned)event.size);
             const int rx_bytes = uart_read_bytes(DEVICE_DWIN_UART_PORT, buf_RX,
                                                  requested, pdMS_TO_TICKS(20));
             if (rx_bytes > 0) {
-                ESP_LOGI("Uart", "Received %d UART bytes", rx_bytes);
-                ESP_LOG_BUFFER_HEX_LEVEL("Uart RX", buf_RX, rx_bytes, ESP_LOG_INFO);
+                ESP_LOGD("Uart", "Received %d UART bytes", rx_bytes);
+                ESP_LOG_BUFFER_HEX_LEVEL("Uart RX", buf_RX, rx_bytes, ESP_LOG_DEBUG);
             }
             for (int i = 0; i < rx_bytes; i++) {
                 const uint8_t byte = buf_RX[i];

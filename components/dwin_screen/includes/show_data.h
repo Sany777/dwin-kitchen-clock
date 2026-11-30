@@ -10,8 +10,6 @@
 #define BYTE_WEAK_DAY           3
 #define SIZE_BUF_INT            (MAX_DIGIT_INT_NUMBER)
 #define SIZE_BUF_UINT8          (TWO_DIGIT)
-void show_data_print_hide_pwd(const char* pwd);
-void show_data_send_str(const char * format, ... );
 
 #define show_data_send_char(c)                                                        \
                             do{                                             \
@@ -19,10 +17,6 @@ void show_data_send_str(const char * format, ... );
                                 dwin_uart_write(arr, 1);        \
                              }while(0)
 
-#define show_data_send_str_dwin(str)                                                          \
-                            do{                                                     \
-                                dwin_uart_write(str, strlen(str));  \
-                            }while(0)
 
 #define show_data_send_message(message_str)                                                  \
                                         do{                                             \

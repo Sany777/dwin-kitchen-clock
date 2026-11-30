@@ -33,7 +33,6 @@
 /* Scratch server_buffer size */
 #define SCRATCH_SIZE 5500 // >5 KB
 #define MAX_URI_LEN 50
-#define MAX_LEN_CHUNC_IMG 1000
 
 #define SIZE_API 32
 #define MAX_STR_LEN SIZE_API
@@ -59,7 +58,7 @@
 /* delays show data */
 #define DELAY_SHOW_ITEM (25 / portTICK_PERIOD_MS)
 #define DELAY_SHOW_MESSAGE (2000 / portTICK_PERIOD_MS)
-#define DELAY_CHANGE_PIC (200 / portTICK_PERIOD_MS)
+#define DELAY_CHANGE_PIC (50 / portTICK_PERIOD_MS)
 
 /* delay process */
 #define DELAY_SCAN_SSID (1500 / portTICK_PERIOD_MS)
@@ -85,7 +84,7 @@
 #define VARIABLE_VALUE 0
 
 #define RESIZE_KEYS_STEP 5
-#define SHIFT_DT_TX 12
+#define SHIFT_DT_TX 11
 #define STEP_DT_TX 3
 #define WAIT_PROCEES (pdMS_TO_TICKS(5000))
 #define FIRST_WAIT_WIFI_BIT (pdMS_TO_TICKS(1000))
@@ -102,7 +101,6 @@
 
 #define SIZE_UART_EVENTS 10
 #define SIZE_SHOW_BUF 250
-#define MAX_DATA_LEN (SIZE_SHOW_BUF - 1)
 /* events timer */
 #define DELAY_AUTOCLOSE 120
 #define WAIT_SHOW 100

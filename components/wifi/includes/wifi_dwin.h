@@ -13,6 +13,7 @@
 #include "esp_sleep.h"
 #include "esp_sntp.h"
 #include "time.h"
+#include <sys/time.h>
 
 
 
@@ -25,6 +26,7 @@
 #define DEFAULT_AUTHMODE WIFI_AUTH_WPA2_PSK
 
 #define RETRY_CONNECT_APSTA 5
+#define STA_RECONNECT_DELAY_SEC 30U
 
 #define MAX_STA_CONN       2
 #define TIMEOUT_SNTP 5
@@ -45,6 +47,7 @@
 
 void set_wifi(dwin_data_t* main_data, uint8_t action);
 void wifi_stack_init(void);
+void wifi_schedule_sta_retry(void);
 void wifi_sta_handler(void* data, esp_event_base_t event_base,
                                 int32_t event_id, void* event_data);
 void ap_handler(void* arg, esp_event_base_t event_base,

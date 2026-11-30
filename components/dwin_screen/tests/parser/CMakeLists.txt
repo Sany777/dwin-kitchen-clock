@@ -8,8 +8,11 @@ add_executable(test_parser
   ../../parser.c
 )
 target_include_directories(test_parser PRIVATE
-  stubs
+  ../../../../tests/host/sdk
+  ../../../core/includes
   ../../includes
 )
 target_compile_features(test_parser PRIVATE c_std_11)
 add_test(NAME parser COMMAND test_parser)
+
+set_tests_properties(parser PROPERTIES LABELS unit)

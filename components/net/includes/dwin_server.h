@@ -10,8 +10,6 @@
 #include "esp_http_server.h"
 
 #include "driver/uart.h"
-#include "esp_ota_ops.h"
-#include "esp_partition.h"
 #include "esp_chip_info.h"
 #include "dwin_common.h"
 
@@ -21,14 +19,6 @@ extern "C" {
 
 
 #define MAX_LEN_COMMAND_DWIN 249
-
-#define DWIN_SERVER_CHECK(a, req, goto_tag)                                                 \
-        do{                                                                                 \
-        if (ESP_OK != (a)) {                                                                \
-            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, esp_err_to_name(a));  \
-            goto goto_tag;                                                                  \
-        }                                                                                   \
-    } while(0)
 
 #define DWIN_RESP_ERR(req, str, goto_tag)                                                   \
     do {                                                                                    \

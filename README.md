@@ -12,7 +12,11 @@ A multifunction clock built around an ESP32 MCU and a DWIN HMI display.
 ### 1. Main Screen
 ![Main Screen](https://github.com/Sany777/dwin-kitchen-clock/raw/main/src_help/main_screen.jpg)
 
-Displays current time and weather. 
+Displays time, the weather summary, data age and the next local reminder or running timer.
+- Highlights the first forecast slot with at least 60% precipitation probability within the next six hours.
+- Keeps the latest weather and exchange rates visible when Wi-Fi is unavailable during the current session. Offline and stale readings are labelled.
+- A running timer continues when you leave its screen.
+- An optional [ESP-NOW room sensor](examples/room-sensor/README.md) adds indoor temperature and humidity.
 - Requires internet access and OpenWeather API key.
 - Temperature and forecast data come from the configured weather service.
 - Tap the top right corner for a daily weather forecast.
@@ -36,6 +40,12 @@ Configure up to 4 daily notifications.
 - An icon and audible alarm will trigger at the set time.
 - Hourly chimes are supported (silenced between 23:00 and 06:00).
 - Manage notifications via the device screen or the AP Web Server.
+
+### Agenda
+
+Open **Agenda** in the existing AP web interface. Use one line per event in local time, for example `2027-01-01 18:30 | Dinner`. Save up to 12 events with ASCII titles of at most 24 characters and a total of 511 bytes. **Load agenda** restores the saved text for editing. Saving an empty list clears it.
+
+The main screen shows the next two events today or tomorrow. A plus sign marks tomorrow. An active timer takes precedence. If there are no upcoming agenda events, the panel shows the next recurring reminder. The agenda is stored in NVS across reboots.
 
 ### 4. Network Settings
 ![Setting Screen](https://github.com/Sany777/dwin-kitchen-clock/raw/main/src_help/setting_screen.jpg)
@@ -108,3 +118,7 @@ flowchart LR
 
 ## Video Demonstration
 [![Clock demonstration](https://img.youtube.com/vi/c-kLCFXso-g/0.jpg)](https://www.youtube.com/watch?v=c-kLCFXso-g)
+
+## Host tests and refactoring
+
+See the [refactoring plan and baseline metrics](docs/refactoring-plan.md) for host tests, coverage, code analysis, and ESP32/DWIN checks.

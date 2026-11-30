@@ -1,5 +1,6 @@
 const MAX_FILE_SIZE = 200*1024;
 const MAX_FILE_SIZE_STR = "200 kb";
+const MAX_DWIN_BOOT_BYTES = 5500;
 
 const imgInform = document.getElementById("img_inform");
 const namesTable = document.getElementById("list_names");
@@ -190,22 +191,16 @@ function sendBoot()
   const file = bootIn.files[0];
   if(!file){
     showModal("File boot is not set!", false);
-  }else if(file.length === 0){
+  } else if(file.size === 0){
     showModal("The filename wrong!", false);
-  } else if(file.size>MAX_FILE_SIZE){
-    showModal("The boot file is large", false);
+  } else if(file.size > MAX_DWIN_BOOT_BYTES){
+    showModal(`The boot file must be at most ${MAX_DWIN_BOOT_BYTES} bytes`, false);
   } else {
     sendDataForm("updatedwin", file);
   }
 }
 
-function sendImg() 
+function sendImg()
 {
-  if (imgList.length == 0) {
-    showModal("The file list is empty");
-  } else if(checkDouble()){
-    imgList.forEach((elm) => {
-      // sendDataForm("img/" + elm.pos, elm.file);
-    });
-  }
+  showModal("DWIN image upload is unavailable", false);
 }

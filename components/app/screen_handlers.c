@@ -1,6 +1,7 @@
 #include "screen_handlers.h"
 #include "dwin_server.h"
 #include "esp_wifi.h"
+#include "dwin_services.h"
 #include "dwin_timer.h"
 #include "show_screen_handlers.h"
 #include "dwin_memory.h"
@@ -9,12 +10,11 @@
 #include "dwin_drivers.h"
 #include "show_data.h"
 #include "string_utils.h"
-#include "freshness_utils.h"
 #include "esp_timer.h"
 
 static void initialize_info_screen(uint8_t command) {
   if (command == KEY_INIT) {
-    dwin_set_picture(INFO_PIC);
+    dwin_set_picture(DEVICE_INFO_PIC);
     vTaskDelay(DELAY_CHANGE_PIC);
     show_screen(UPDATE_DATA_COMPLETE, NULL, 0);
   }
@@ -35,12 +35,21 @@ static char *get_settings_buffer(dwin_data_t *main_data, uint8_t area) {
   }
 }
 
-void screen_handler_info(dwin_data_t *main_data, uint8_t command, char symbol) {
+static void fail_wifi_scan(bool *scan_active, esp_err_t err) {
+  ESP_LOGE("WiFi", "Access point scan failed: %s", esp_err_to_name(err));
+  esp_wifi_clear_ap_list();
+  *scan_active = false;
+  xEventGroupClearBits(dwin_event_group, BIT_DENIED_STA);
+  dwin_timer_set_new_command(START_STA);
+  dwin_timer_set_new_command(MAIN_SCREEN);
+}
+
+void screen_handler_info(dwin_data_t *main_data, uint8_t command, uint8_t symbol) {
   initialize_info_screen(command);
 }
 
 void screen_handler_wifi_scan(dwin_data_t *main_data, uint8_t command,
-                             char symbol) {
+                             uint8_t symbol) {
   static wifi_ap_record_t ap_info[MAX_SCAN_LIST_SIZE];
   static uint16_t ap_count;
   static bool init, next_page;
@@ -55,16 +64,37 @@ void screen_handler_wifi_scan(dwin_data_t *main_data, uint8_t command,
   }
   if (command == KEY_INIT) {
     if (!init) {
-      esp_wifi_stop();
+      esp_err_t err = esp_wifi_stop();
+      if (err != ESP_OK) {
+        fail_wifi_scan(&init, err);
+        return;
+      }
       xEventGroupSetBits(dwin_event_group, BIT_DENIED_STA);
       init = true;
     }
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_start());
-    esp_wifi_scan_start(NULL, true);
-    ESP_ERROR_CHECK(esp_wifi_scan_get_ap_num(&ap_count));
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (err == ESP_OK) {
+      err = esp_wifi_start();
+    }
+    if (err == ESP_OK) {
+      err = esp_wifi_scan_start(NULL, true);
+    }
+    if (err == ESP_OK) {
+      err = esp_wifi_scan_get_ap_num(&ap_count);
+    }
+    if (err != ESP_OK) {
+      fail_wifi_scan(&init, err);
+      return;
+    }
+    if (ap_count > MAX_SCAN_LIST_SIZE) {
+      ap_count = MAX_SCAN_LIST_SIZE;
+    }
     memset(ap_info, 0, MAX_SCAN_LIST_SIZE * sizeof(wifi_ap_record_t));
-    ESP_ERROR_CHECK(esp_wifi_scan_get_ap_records(&ap_count, ap_info));
+    err = esp_wifi_scan_get_ap_records(&ap_count, ap_info);
+    if (err != ESP_OK) {
+      fail_wifi_scan(&init, err);
+      return;
+    }
     next_page = false;
   } else if (KEY_IS_AREA_SCAN_SSID(command)) {
     uint8_t select_area = GET_AREA_VALUE(command);
@@ -86,9 +116,10 @@ void screen_handler_wifi_scan(dwin_data_t *main_data, uint8_t command,
   show_screen(next_page ? ap_count * -1 : ap_count, &ap_info, sizeof(ap_info));
 }
 
-void screen_handler_ap(dwin_data_t *main_data, uint8_t command, char symbol) {
+void screen_handler_ap(dwin_data_t *main_data, uint8_t command, uint8_t symbol) {
   if (command == KEY_INIT) {
-    dwin_set_picture(INFO_PIC);
+    dwin_set_picture(AP_PIC);
+    vTaskDelay(DELAY_CHANGE_PIC);
     xEventGroupSetBits(dwin_event_group, BIT_DENIED_STA);
     if (start_server(main_data) == ESP_OK) {
       dwin_timer_set_periodic_event(MAIN_SCREEN, DELAY_AUTOCLOSE, ONLY_ONCE);
@@ -96,12 +127,13 @@ void screen_handler_ap(dwin_data_t *main_data, uint8_t command, char symbol) {
       dwin_timer_set_new_command(INIT_AP);
     } else {
       stop_server();
-      dwin_timer_set_periodic_event(MAIN_SCREEN, 1, ONLY_ONCE);
+      xEventGroupClearBits(dwin_event_group, BIT_DENIED_STA);
+      dwin_timer_set_new_command(MAIN_SCREEN);
     }
   } else if (command == KEY_CLOSE) {
     stop_server();
-    dwin_timer_set_new_command(START_STA);
     xEventGroupClearBits(dwin_event_group, BIT_DENIED_STA);
+    dwin_timer_set_new_command(START_STA);
   } else if (command == STATION_JOINE) {
     dwin_timer_remove_periodic_event(MAIN_SCREEN);
   } else if (KEY_IS_AREA_TOGGLE(command)) {
@@ -109,7 +141,7 @@ void screen_handler_ap(dwin_data_t *main_data, uint8_t command, char symbol) {
 }
 
 void screen_handler_settings(dwin_data_t *main_data, uint8_t command,
-                            char symbol) {
+                            uint8_t symbol) {
   static uint8_t pos;
   static char *selected_buf;
   static int pic;
@@ -154,7 +186,9 @@ void screen_handler_settings(dwin_data_t *main_data, uint8_t command,
     pic = SETTING_SYMBOL_PIC;
   } else if (selected_buf) {
     if (command == KEY_BACKSPACE) {
-      selected_buf[--pos] = 0;
+      if (pos > 0) {
+        selected_buf[--pos] = 0;
+      }
     } else if (command == KEY_DELETE) {
       selected_buf[0] = 0;
       pos = 0;
@@ -176,19 +210,19 @@ void screen_handler_settings(dwin_data_t *main_data, uint8_t command,
   show_screen(0, NULL, 0);
 }
 
-void screen_handler_main(dwin_data_t *main_data, uint8_t command, char symbol) {
+void screen_handler_main(dwin_data_t *main_data, uint8_t command, uint8_t symbol) {
   static bool menu_active, details, is_notify;
+  static uint8_t last_picture = END_LIST_PIC;
   static size_t attempt;
-  struct tm *cur_time = wifi_dwin_get_time_tm();
-  const bool weather_data_fresh =
-      timestamp_is_fresh(main_data->weather_data.updated_at_us,
-                         esp_timer_get_time(), CACHED_SCREEN_DATA_MAX_AGE_US);
-  const bool has_recent_weather =
-      weather_data_fresh && weather_PIC != NO_WEATHER_PIC;
+  struct tm cur_time;
+  wifi_dwin_get_time_tm(&cur_time);
+  const uint8_t weather_picture = dwin_help_get_weather_picture(main_data);
+  const bool has_recent_weather = weather_picture != NO_WEATHER_PIC;
   const bool previous_details = details;
   const bool previous_menu_active = menu_active;
   switch (command) {
   case KEY_INIT: {
+    last_picture = END_LIST_PIC;
     details = false;
     menu_active = false;
     attempt = 0;
@@ -212,7 +246,8 @@ void screen_handler_main(dwin_data_t *main_data, uint8_t command, char symbol) {
                            DELAI_FIRST_UPDATE_WEATHER * attempt * attempt,
                            ONLY_ONCE);
       } else {
-        dwin_timer_set_periodic_event(GET_WEATHER, DELAI_UPDATE_WEATHER_FAIL, ONLY_ONCE);
+      dwin_timer_set_periodic_event(
+          GET_WEATHER, dwin_services_weather_retry_delay_sec(), ONLY_ONCE);
       }
     } else {
       if (attempt)
@@ -251,9 +286,15 @@ void screen_handler_main(dwin_data_t *main_data, uint8_t command, char symbol) {
     }
     break;
   }
+  case KEY_TIMER_TICK: {
+    if (!details && !menu_active) {
+      show_screen(KEY_TIMER_TICK, &cur_time, sizeof(cur_time));
+    }
+    return;
+  }
   case UPDATE_TIME_COMPLETE: {
 
-    is_notify = notification_alarm(main_data, cur_time, true);
+    is_notify = notification_alarm(main_data, &cur_time, true);
     break;
   }
   default:
@@ -263,137 +304,25 @@ void screen_handler_main(dwin_data_t *main_data, uint8_t command, char symbol) {
     cur_view_generation++;
     xQueueReset(show_queue);
     dwin_clear_screen();
+    last_picture = END_LIST_PIC;
   }
   if (details) {
-    dwin_set_picture(NO_WEATHER_PIC);
-    vTaskDelay(DELAY_CHANGE_PIC);
+    if (dwin_set_picture_if_changed(&last_picture, DETAILS_PIC)) {
+      vTaskDelay(DELAY_CHANGE_PIC);
+    }
     show_screen(DETAILS_SCREEN, NULL, 0);
   } else if (menu_active) {
-    dwin_set_picture(MENU_PIC);
+    dwin_set_picture_if_changed(&last_picture, MENU_PIC);
   } else {
-    dwin_set_picture(has_recent_weather ? weather_PIC : NO_WEATHER_PIC);
-    vTaskDelay(DELAY_CHANGE_PIC);
-    show_screen(is_notify ? IS_NOTIFICATION : NORMAL_SCREEN, cur_time,
+    if (dwin_set_picture_if_changed(&last_picture, weather_picture)) {
+      vTaskDelay(DELAY_CHANGE_PIC);
+    }
+    show_screen(is_notify ? IS_NOTIFICATION : NORMAL_SCREEN, &cur_time,
                 sizeof(struct tm));
   }
 }
 
-void screen_handler_clock(dwin_data_t *main_data, uint8_t command, char symbol) {
-  static int32_t offset;
-  static struct tm *dwin_time;
-
-  if (KEY_IS_AREA_CLOCK(command)) {
-    area_SCREEN = GET_AREA_VALUE(command);
-  } else if (KEY_IS_NUMBER(symbol)) {
-    uint8_t val = GET_NUMBER(symbol);
-    switch (area_SCREEN) {
-    case AREA_YEAR: {
-      dwin_time->tm_year =
-          dwin_time->tm_year > 10 ? val : dwin_time->tm_year * 10 + val;
-      break;
-    }
-    case AREA_MONTH: {
-      dwin_time->tm_mon = dwin_time->tm_mon == 1 && val < 3 ? 10 + val
-                          : val > 0                         ? val
-                                                            : 1;
-      break;
-    }
-    case AREA_DAY: {
-      dwin_time->tm_mday = dwin_time->tm_mday % 10 * 10 + val;
-      const uint8_t mon = (uint8_t)dwin_time->tm_mon - 1;
-      if (mon < 12) {
-        if (MONTH_DAY[mon] < dwin_time->tm_mday) {
-          dwin_time->tm_mday = 1;
-        }
-      }
-      break;
-    }
-    case AREA_HOUR: {
-      dwin_time->tm_hour = GET_NEW_MIN_SEC_VALUE(dwin_time->tm_hour, val);
-      if (!IS_HOUR(dwin_time->tm_hour))
-        dwin_time->tm_hour = 0;
-      break;
-    }
-    case AREA_MIN: {
-      dwin_time->tm_min = GET_NEW_MIN_SEC_VALUE(dwin_time->tm_min, val);
-      if (!IS_MIN_OR_SEC(dwin_time->tm_min))
-        dwin_time->tm_min = 0;
-      break;
-    }
-    case AREA_SEC: {
-      dwin_time->tm_sec = GET_NEW_MIN_SEC_VALUE(dwin_time->tm_sec, val);
-      if (!IS_MIN_OR_SEC(dwin_time->tm_sec))
-        dwin_time->tm_sec = 0;
-      break;
-    }
-    default:
-      break;
-    }
-  } else if (command == KEY_ENTER) {
-    dwin_memory_write_offset(offset);
-    dwin_time->tm_year += 100;
-    dwin_time->tm_mon--;
-    wifi_dwin_set_timezone(offset);
-    wifi_dwin_set_time_tm(dwin_time);
-    dwin_time->tm_mon++;
-    dwin_time->tm_year -= 100;
-  } else if (command == KEY_SYNC) {
-    EventBits_t xEventGroup = xEventGroupGetBits(dwin_event_group);
-    if (xEventGroup & BIT_SNTP_ALLOW) {
-      dwin_timer_set_new_command(INIT_SNTP);
-    } else {
-      dwin_clock_get();
-    }
-  } else if (KEY_IS_AREA_TOGGLE(command)) {
-    if (GET_VALUE_TOGGLE(command) == 0) {
-      EventBits_t xEventGroup = xEventGroupGetBits(dwin_event_group);
-      if (xEventGroup & BIT_SNTP_ALLOW) {
-        xEventGroupClearBits(dwin_event_group, BIT_SNTP_ALLOW);
-
-      } else {
-        xEventGroupSetBits(dwin_event_group, BIT_SNTP_ALLOW);
-      }
-      dwin_memory_write(main_data, DATA_FLAGS);
-    }
-  } else if (command == KEY_INCREMENT) {
-    if (offset < 23) {
-      offset++;
-    } else {
-      offset = 0;
-    }
-  } else if (command == KEY_DECREMENT) {
-    if (offset > -23) {
-      offset--;
-    } else {
-      offset = 0;
-    }
-  } else if (command == KEY_CLOSE) {
-    // free(dwin_time);
-    dwin_time = NULL;
-    return;
-  }
-  if (command == KEY_INIT || command == UPDATE_TIME_COMPLETE ||
-      command == KEY_ENTER) {
-    if (!dwin_time) {
-      static struct tm dwin_time_static;
-      dwin_time = &dwin_time_static;
-      if (!dwin_time)
-        return;
-      dwin_memory_read_offset(&offset);
-    }
-    struct tm *cur_time = wifi_dwin_get_time_tm();
-    memcpy(dwin_time, cur_time, sizeof(struct tm));
-    dwin_time->tm_year %= 100;
-    dwin_time->tm_mon++;
-  }
-  if (command == UPDATE_TIME_COMPLETE) {
-    dwin_set_picture(CLOCK_PIC);
-    vTaskDelay(DELAY_CHANGE_PIC);
-  }
-  show_screen(offset, dwin_time, sizeof(struct tm));
-}
-
-void handle_state_screen(dwin_data_t *main_data, uint8_t command, char symbol) {
+void handle_state_screen(dwin_data_t *main_data, uint8_t command, uint8_t symbol) {
   if (command == KEY_CLOSE) {
     dwin_timer_remove_periodic_event(UPDATE_DATA_COMPLETE);
     return;
@@ -434,22 +363,33 @@ void handle_state_screen(dwin_data_t *main_data, uint8_t command, char symbol) {
 }
 
 void handle_color_settings_screen(dwin_data_t *main_data, uint8_t command,
-                                  char symbol) {
+                                  uint8_t symbol) {
   if (command == KEY_CLOSE) {
     return;
   }
   if (KEY_IS_AREA_CUSTOM(command)) {
     area_SCREEN = GET_AREA_VALUE(command);
+  } else if (command == KEY_THEME_TOGGLE) {
+    if (xEventGroupGetBits(dwin_event_group) & BIT_LIGHT_THEME) {
+      xEventGroupClearBits(dwin_event_group, BIT_LIGHT_THEME);
+    } else {
+      xEventGroupSetBits(dwin_event_group, BIT_LIGHT_THEME);
+    }
+    dwin_memory_write(main_data, DATA_FLAGS);
   } else if (KEY_IS_AREA_TOGGLE(command)) {
-    colors_INTERFACE[area_SCREEN] = GET_VALUE_TOGGLE(command);
+    const uint8_t color_idx = GET_VALUE_TOGGLE(command);
+    if (color_idx < 10) {
+      colors_INTERFACE[area_SCREEN] = color_idx;
+    }
   } else if (command == KEY_ENTER) {
     dwin_memory_write(main_data, DATA_COLOR);
+    dwin_memory_write(main_data, DATA_FLAGS);
   }
   show_screen(UPDATE_DATA_COMPLETE, NULL, 0);
 }
 
 void screen_handler_notifications(dwin_data_t *main_data, uint8_t command,
-                                 char symbol) {
+                                 uint8_t symbol) {
   static uint8_t cur_day, cur_notif, cur_type_data;
   static uint8_t entered_digits, entered_value;
   bool schedule_changed = false;
@@ -457,8 +397,9 @@ void screen_handler_notifications(dwin_data_t *main_data, uint8_t command,
     return;
   }
   if (command == KEY_INIT) {
-    struct tm *cut_time = wifi_dwin_get_time_tm();
-    cur_day = (uint8_t)cut_time->tm_wday;
+    struct tm cur_time;
+    wifi_dwin_get_time_tm(&cur_time);
+    cur_day = (uint8_t)cur_time.tm_wday;
     cur_notif = 0;
     cur_type_data = AREA_HOUR;
     entered_digits = 0;
@@ -524,124 +465,4 @@ void screen_handler_notifications(dwin_data_t *main_data, uint8_t command,
     entered_value = 0;
   }
   show_screen(cur_day, &cur_day, sizeof(cur_day));
-}
-
-void screen_handler_timer(dwin_data_t *main_data, uint8_t command, char symbol) {
-  static uint8_t new_area;
-  static bool timer_run;
-  static int count_buzer = NUMBER_SIG_BUZ;
-  if (command == KEY_CLOSE) {
-    dwin_timer_remove_periodic_event(KEY_DECREMENT);
-    dwin_print_end();
-    vTaskDelay(pdMS_TO_TICKS(200));
-    dwin_clock_off();
-    if (timer_run) {
-      timer_run = false;
-    }
-    return;
-  }
-  if (command == KEY_ENTER) {
-    if (!timer_run) {
-      dwin_timer_remove_periodic_event(MAIN_SCREEN);
-      dwin_clock_off();
-      timer_run = true;
-      dwin_timer_set_periodic_event(KEY_DECREMENT, 1, RELOAD_COUNT);
-    }
-  } else if (command == KEY_DECREMENT) {
-    if (timer_SEC == 0 && timer_MIN == 0 && timer_HOUR == 0) {
-      if (count_buzer) {
-        dwin_sound_buzzer(LOUD_BUZZER);
-        count_buzer--;
-      } else {
-        dwin_timer_remove_periodic_event(KEY_DECREMENT);
-        dwin_timer_set_new_command(KEY_INIT);
-        count_buzer = NUMBER_SIG_BUZ;
-      }
-      return;
-    } else {
-      dwin_set_picture(TIMER_RUN_PIC);
-      timer_SEC--;
-      if (timer_SEC < 0) {
-        timer_SEC = 59;
-        timer_MIN--;
-        if (timer_MIN < 0) {
-          timer_MIN = 59;
-          timer_HOUR--;
-          if (timer_HOUR < 0) {
-            timer_HOUR = 0;
-          }
-        }
-      }
-    }
-  } else if (command == KEY_PAUSA) {
-    if (timer_run) {
-      dwin_clock_on(10, 200, WHITE, 2);
-      dwin_set_picture(TIMER_STOP_PIC);
-      dwin_timer_remove_periodic_event(KEY_DECREMENT);
-      timer_run = false;
-    }
-  } else if (command == KEY_INIT) {
-    dwin_clock_on(10, 200, WHITE, 2);
-    area_SCREEN = AREA_TIMER_MIN;
-    new_area = area_SCREEN;
-    dwin_set_picture(TIMER_STOP_PIC);
-    if (timer_run) {
-      dwin_timer_remove_periodic_event(KEY_DECREMENT);
-      timer_run = false;
-    }
-    timer_HOUR = 0;
-    timer_MIN = 10;
-    timer_SEC = 0;
-  }
-  if (KEY_IS_AREA_TIMERS(command)) {
-    area_SCREEN = GET_AREA_VALUE(command);
-    if (new_area == area_SCREEN) {
-      switch (new_area) {
-      case AREA_TIMER_HOUR: {
-        timer_HOUR = (timer_HOUR + 1) % 24;
-        break;
-      }
-      case AREA_TIMER_MIN: {
-        timer_MIN += 5;
-        if (timer_MIN % 5)
-          timer_MIN = (timer_MIN / 5) * 5;
-        if (!IS_MIN_OR_SEC(timer_MIN))
-          timer_MIN = 0;
-        break;
-      }
-      case AREA_TIMER_SEC: {
-        timer_SEC += 10;
-        if (timer_SEC % 10)
-          timer_SEC = (timer_SEC / 10) * 10;
-        if (!IS_MIN_OR_SEC(timer_SEC))
-          timer_SEC = 0;
-      }
-      default:
-        break;
-      }
-    } else {
-      new_area = area_SCREEN;
-    }
-  } else if (KEY_IS_NUMBER(symbol)) {
-    switch (area_SCREEN) {
-    case AREA_TIMER_HOUR: {
-      timer_HOUR = GET_NEW_HOUR_VALUE(timer_HOUR, GET_NUMBER(symbol));
-      break;
-    }
-    case AREA_TIMER_MIN: {
-      timer_MIN = GET_NEW_MIN_SEC_VALUE(timer_MIN, GET_NUMBER(symbol));
-      break;
-    }
-    case AREA_TIMER_SEC: {
-      timer_SEC = GET_NEW_MIN_SEC_VALUE(timer_SEC, GET_NUMBER(symbol));
-      break;
-    }
-    default:
-      break;
-    }
-  }
-  show_screen(timer_run ? TIMER_RUN : KEY_STOP, NULL, 0);
-  if (!timer_run) {
-    dwin_timer_set_periodic_event(MAIN_SCREEN, DELAY_AUTOCLOSE, ONLY_ONCE);
-  }
 }

@@ -1,26 +1,14 @@
 #include "dwin_drivers.h"
-#include "show_data.h"
-#include "driver/gpio.h"
-#include "driver/uart.h"
+#include <stdio.h>
 
-int dwin_uart_write(const void *data, size_t length)
-{
-#if DEVICE_DWIN_BUSY_GPIO >= 0
-    while (gpio_get_level(DEVICE_DWIN_BUSY_GPIO) == DEVICE_DWIN_BUSY_LEVEL) {
-        vTaskDelay(1);
-    }
-#endif
-    return uart_write_bytes(DEVICE_DWIN_UART_PORT, data, length);
-}
-
-int dwin_init_update()
+bool dwin_init_update(void)
 {
     const uint8_t INIT_UPDATE[] = {
         FRAME_HEADER,
         COMMAND_INIT_UPDATE,
         FRAME_END,
     };
-	return dwin_uart_write(INIT_UPDATE, sizeof(INIT_UPDATE));
+	return dwin_uart_write(INIT_UPDATE, sizeof(INIT_UPDATE)) == (int)sizeof(INIT_UPDATE);
 }
 
 int dwin_send_hello()
@@ -40,16 +28,6 @@ int dwin_print_end()
 	return dwin_uart_write(END, sizeof(END));
 }
 
-
-int dwin_hide_rectangle()
-{
-    const uint8_t RECTANGLE_OFF[] = {
-        FRAME_HEADER, 
-        COMMAND_OFF_RECTANGLE, 
-        FRAME_END,
-    };
-    return dwin_uart_write(RECTANGLE_OFF, sizeof(RECTANGLE_OFF));
-}		
 
 int dwin_clear_screen()
 {
@@ -77,11 +55,16 @@ void dwin_clock_get()
     };
     EventBits_t state_bits;
     for (uint8_t attempt = 0; attempt < 3; attempt++) {
-        xEventGroupClearBits(dwin_event_group, BIT_IS_TIME);
-        dwin_uart_write(GET_TIME, sizeof(GET_TIME));
-        state_bits = xEventGroupWaitBits(dwin_event_group, BIT_IS_TIME, false,
+        xEventGroupClearBits(dwin_event_group, BIT_DWIN_RTC_RECEIVED);
+        xSemaphoreTake(dwin_display_mutex, portMAX_DELAY);
+        const int written = dwin_uart_write(GET_TIME, sizeof(GET_TIME));
+        xSemaphoreGive(dwin_display_mutex);
+        if (written != sizeof(GET_TIME)) {
+            continue;
+        }
+        state_bits = xEventGroupWaitBits(dwin_event_group, BIT_DWIN_RTC_RECEIVED, false,
                                          false, pdMS_TO_TICKS(1000));
-        if (state_bits & BIT_IS_TIME) {
+        if (state_bits & BIT_DWIN_RTC_RECEIVED) {
             return;
         }
     }
@@ -99,82 +82,81 @@ void dwin_sound_buzzer(const uint8_t loud)
     dwin_uart_write(full_command_buzzer, sizeof(full_command_buzzer));
 }
 
-void dwin_set_picture(const uint8_t picture_id)
+bool dwin_set_picture(const uint8_t picture_id)
 {
-    if(picture_id < END_LIST_PIC){ 	
-       const uint8_t SET_PIC[] = {
-            FRAME_HEADER, 
-            COMMAND_SET_PIC, 
-            picture_id,
-            FRAME_END
-        };						
-       dwin_uart_write(SET_PIC, sizeof(SET_PIC));
+    if (picture_id >= END_LIST_PIC) {
+        return false;
     }
-} 	
+    const uint8_t frame[] = {FRAME_HEADER, COMMAND_SET_PIC, picture_id, FRAME_END};
+    return dwin_uart_write(frame, sizeof(frame)) == (int)sizeof(frame);
+}
+
+bool dwin_set_picture_if_changed(uint8_t *last_picture, uint8_t picture_id)
+{
+    if (*last_picture == picture_id || !dwin_set_picture(picture_id)) {
+        return false;
+    }
+    *last_picture = picture_id;
+    return true;
+}
 
 void dwin_set_brightness(const uint8_t brightness)
 {
-    show_data_send_char(FRAME_HEADER);
-    show_data_send_char(COMMAND_SET_BRIGHT);
-    if(brightness > 0 && brightness < 100){
-        show_data_send_char((brightness*64)/100);
+    if (brightness > 0U && brightness < 100U) {
+        const uint8_t frame[] = {FRAME_HEADER, COMMAND_SET_BRIGHT, (brightness * 64U) / 100U, FRAME_END};
+        dwin_uart_write(frame, sizeof(frame));
+    } else {
+        const uint8_t frame[] = {FRAME_HEADER, COMMAND_SET_BRIGHT, FRAME_END};
+        dwin_uart_write(frame, sizeof(frame));
     }
-    dwin_print_end();
 }
 
-void dwin_set_cursor_absolute(const uint16_t row, 
-                        const uint16_t column, 
-                        const uint16_t text_color, 
-                        const uint8_t font) 
+enum { PRINT_HEADER_SIZE = 13 };
+
+static void make_print_header(uint8_t output[PRINT_HEADER_SIZE], uint16_t row, uint16_t column,
+                              uint16_t color, uint8_t font)
 {
-    const uint8_t print_command[] = {
-        FRAME_HEADER, 
-        COMMAND_PRINT, 
-        column/256, 
-        column%256, 
-        row/256, 
-        row%256, 
-        0x00,
-        0x81,
-        font,
-        text_color/256,
-        text_color%256,
-        0xFF,
-        0XFF
+    const uint8_t header[] = {
+        FRAME_HEADER, COMMAND_PRINT,
+        (uint8_t)(column >> 8), (uint8_t)column,
+        (uint8_t)(row >> 8), (uint8_t)row,
+        0x00U, 0x81U, font, (uint8_t)(color >> 8), (uint8_t)color, 0xFFU, 0xFFU,
     };
-	dwin_uart_write(print_command, sizeof(print_command));
+    memcpy(output, header, sizeof(header));
 }
 
-void dwin_save_picture(const uint8_t pic)
+void dwin_set_cursor_absolute(uint16_t row, uint16_t column, uint16_t text_color, uint8_t font)
+{
+    uint8_t header[PRINT_HEADER_SIZE];
+    make_print_header(header, row, column, text_color, font);
+    dwin_uart_write(header, sizeof(header));
+}
+
+int dwin_vprintf_at(uint16_t row, uint16_t column, uint16_t color, uint8_t font,
+                    const char *format, va_list args)
+{
+    const uint8_t footer[] = {FRAME_END};
+    uint8_t frame[PRINT_HEADER_SIZE + SIZE_SHOW_BUF + sizeof(footer)];
+    char *const text = (char *)&frame[PRINT_HEADER_SIZE];
+    if (vsnprintf(text, SIZE_SHOW_BUF, format, args) < 0) {
+        return -1;
+    }
+
+    make_print_header(frame, row, column, color, font);
+    const size_t text_end = PRINT_HEADER_SIZE + strlen(text);
+    memcpy(&frame[text_end], footer, sizeof(footer));
+    return dwin_uart_write(frame, text_end + sizeof(footer));
+}
+
+bool dwin_save_picture(uint8_t pic)
 {
     const uint8_t save_command[] = {
         FRAME_HEADER, 
-        COMMAND_PIC_SAVE, 
+        COMMAND_PIC_SAVE,
         pic,
         FRAME_END
     };
-    dwin_uart_write(save_command, sizeof(save_command));
-}
-
-void dwin_set_text_box(const uint16_t x_s, 
-                    const uint16_t y_s, 
-                    const uint16_t x_e, 
-                    const uint16_t y_e)
-{
-    const uint8_t dwin_set_text_box[] = {
-        FRAME_HEADER, 
-        COMMAND_SET_BOX,
-        x_s/256,
-        x_s%256,
-        y_s/256,
-        y_s%256,
-        x_e/256,
-        x_e%256,
-        y_e/256,
-        y_e%256,
-        FRAME_END
-    };
-    dwin_uart_write(dwin_set_text_box, sizeof(dwin_set_text_box));
+    return dwin_uart_write(save_command, sizeof(save_command)) == (int)sizeof(save_command);
 }
 
 void dwin_set_color(const uint16_t foreground, const uint16_t background)
@@ -189,92 +171,6 @@ void dwin_set_color(const uint16_t foreground, const uint16_t background)
         FRAME_END
     }; 
     dwin_uart_write(dwin_set_color, sizeof(dwin_set_color));
-}
-
-void dwin_draw_circle(  const uint16_t x, 
-                    const uint16_t y, 
-                    const uint16_t radius, 
-                    const bool fill  )
-{
-    const uint8_t CIRCULAR[] = {
-        FRAME_HEADER,
-        fill 
-            ? COMMAND_CIRCULAR_FILL_FOREGROUND 
-            : COMMAND_CIRCULAR_FOREGROUND,
-        x/256,
-        x%256,
-        y/256,
-        y%256,
-        radius/256,
-        radius%256,
-        FRAME_END
-    };
-    dwin_uart_write(CIRCULAR, sizeof(CIRCULAR));
-}
-
-
-void dwin_draw_lines( const uint16_t *points, 
-                    const size_t number_point,
-                    uint16_t x_start,
-                    const size_t width,
-                    const uint16_t y)
-{
-    uint16_t step = width/number_point;
-    show_data_send_char(0XAA);
-    show_data_send_char(0X56);
-    for(uint16_t i=0, tmp=0; i<number_point; i++){
-        show_data_send_char(x_start/256);
-        show_data_send_char(x_start%256);
-        tmp = points ? points[i] : 20;
-        show_data_send_char((y - tmp )/256);
-        show_data_send_char((y - tmp)%256);
-        x_start += step;
-    }
-    dwin_print_end(); 
-}
-
-
-void dwin_draw_text_box(const uint16_t x, 
-                        const uint16_t y, 
-                        const uint16_t width, 
-                        const uint16_t height, 
-                        uint16_t color_text, 
-                        uint16_t color_rect, 
-                        uint16_t font,
-                        const char* str)
-{
-    uint16_t 
-        x_e = x+width,
-        y_e = y+height;
-    dwin_set_color(color_rect, BLACK);
-    dwin_draw_rectangle(x, y, x_e, y_e, true);
-    dwin_set_cursor_absolute(y+font*2,x+font*2,color_text, font);
-    show_data_send_str_dwin(str);
-    dwin_print_end();
-}
-
-void dwin_draw_rectangle(const uint16_t x, 
-                const uint16_t y, 
-                const uint16_t x_e, 
-                const uint16_t y_e, 
-                const bool fill)
-{
-    const uint8_t RECTANGLE_ON[] = {
-        FRAME_HEADER, 
-        fill
-            ? COMMAND_FILL_RECTANGLE
-            : COMMAND_BOX_RECTANGLE, 
-        x/256, 
-        x%256, 
-        y/256,
-        y%256, 
-        x_e/256, 
-        x_e%256, 
-        y_e/256, 
-        y_e%256,
-        FRAME_END
-    };
-    dwin_uart_write(RECTANGLE_ON, sizeof(RECTANGLE_ON));
 }
 
 void dwin_clock_set(const struct tm *tmptr) 
@@ -302,9 +198,9 @@ void dwin_fill_area(const uint16_t xs,
         xs/256,
         xs%256,
         ys/256,
-        ys/256,
+        ys%256,
         color/256,
-        color/256,
+        color%256,
         FRAME_END
     };
     dwin_uart_write(fill_area_command, sizeof(fill_area_command));

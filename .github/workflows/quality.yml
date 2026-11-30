@@ -1,0 +1,95 @@
+name: Firmware quality
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cppcheck libcjson-dev pkg-config
+          python3 -m venv "$RUNNER_TEMP/metrics"
+          "$RUNNER_TEMP/metrics/bin/pip" install gcovr==8.8 lizard==1.24.3
+          printf '%s\n' "$RUNNER_TEMP/metrics/bin" >> "$GITHUB_PATH"
+      - name: Build and run host tests with coverage
+        run: |
+          mkdir -p build/reports
+          {
+            git rev-parse HEAD
+            gcc --version
+            clang --version
+            cmake --version
+            cppcheck --version
+            gcovr --version
+            lizard --version
+            pkg-config --modversion libcjson
+          } > build/reports/versions.txt
+          CC=gcc cmake -S tests/host -B build/host -DHOST_NETWORK_TESTS=ON \
+            -DHOST_COVERAGE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build build/host --parallel
+          ctest --test-dir build/host --output-on-failure --no-tests=error \
+            --output-junit "$PWD/build/reports/host-tests.xml"
+          gcovr -r . --filter '^components/' --exclude '.*/tests/' \
+            --json-summary build/reports/coverage.json --html-details build/reports/coverage.html build/host
+      - name: Run AddressSanitizer and UndefinedBehaviorSanitizer
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p build/reports
+          CC=clang cmake -S tests/host -B build/host-sanitizers -DHOST_NETWORK_TESTS=ON \
+            -DCMAKE_BUILD_TYPE=Debug -DHOST_SANITIZERS=ON
+          cmake --build build/host-sanitizers --parallel
+          ctest --test-dir build/host-sanitizers --output-on-failure --no-tests=error \
+            --output-junit "$PWD/build/reports/sanitizers.xml"
+      - name: Measure C function complexity
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p build/reports
+          lizard -l c -C 15 -i 15 -x '*/tests/*' components main | tee build/reports/complexity.txt
+        shell: bash
+      - name: Analyze host modules
+        if: ${{ !cancelled() }}
+        run: |
+          cppcheck --project=build/host/compile_commands.json --enable=warning,performance,portability \
+            --file-filter='components/*' -i components/core/tests -i components/dwin_screen/tests \
+            --error-exitcode=1 2>&1 | tee build/reports/cppcheck.txt
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: host-quality
+          path: build/reports/
+
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ESP32-C3 firmware and record sizes
+        run: |
+          mkdir -p build/ci-firmware build/firmware-reports
+          cp sdkconfig build/ci-firmware/sdkconfig
+          git rev-parse HEAD > build/firmware-reports/revision.txt
+          docker run --rm -v "$PWD:/project" -w /project espressif/idf:v5.4.4 bash -euc '
+            git config --global --add safe.directory /project
+            idf.py --version > build/firmware-reports/idf-version.txt
+            idf.py -B build/ci-firmware -D SDKCONFIG=/project/build/ci-firmware/sdkconfig build
+            idf.py -B build/ci-firmware size > build/firmware-reports/size.txt
+            wc -c build/ci-firmware/dwin.bin > build/firmware-reports/image-size.txt
+          ' 2>&1 | tee build/firmware-reports/build.log
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: firmware-quality
+          path: |
+            build/firmware-reports/
+            build/ci-firmware/sdkconfig

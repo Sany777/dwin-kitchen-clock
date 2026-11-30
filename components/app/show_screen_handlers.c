@@ -1,41 +1,77 @@
 #include "show_screen_handlers.h"
-#include "esp_mac.h"
 #include "dwin_drivers.h"
-#include "show_data.h"
-#include "parser.h"
+#include "dashboard_utils.h"
 #include "dwin_help.h"
-#include "wifi_dwin.h"
-#include "freshness_utils.h"
-#include "esp_timer.h"
 #include "esp_app_desc.h"
+#include "esp_mac.h"
+#include "esp_timer.h"
 #include "espnow_devices.h"
+#include "freshness_utils.h"
+#include "parser.h"
+#include "show_data.h"
+#include "wifi_dwin.h"
+#include <stdarg.h>
 
-#define WIDTH_SYMB 24
-#define HEIGHT_SYMB 10
-
-static const int NORMAL_FONT = 2, FONT_INFO = 2, FONT_SECOND_INFO = 1,
-                 FONT_BUTTON = 3;
-
-static const char *MES_ON = "[ON]";
-static const char *MES_OFF = "[OFF]";
+static const uint8_t FONT_BODY = 2;
+static const uint8_t FONT_LARGE = 3;
+static const uint8_t FONT_CLOCK = 6;
 
 #define SIZE_USED_COLORS 10
 const uint16_t USED_COLORS[SIZE_USED_COLORS] = {
-    WHITE, CAEN, BLUE, GREY, VIOLET, LEMON, RED, GREEN, AQUA, ORANGE};
+    WHITE, CYAN, SKY, GREY, VIOLET, LEMON, RED, GREEN, AQUA, ORANGE};
 
-static const char *COLOR_NAME[] = {"WHITE", "CAEN", "BLUE",  "GREY", "VIOLET",
-                                   "LEMON", "RED",  "GREEN", "AQUA", "ORANGE"};
+static const char *COLOR_NAME[SIZE_USED_COLORS] = {
+    "WHITE", "CYAN", "SKY", "GREY", "VIOLET",
+    "LEMON", "RED",  "GREEN", "AQUA", "ORANGE"};
 
 static const char *WEEK_DAY[SIZE_WEEK] = {
-    "Monday", "Tuesday",  "Wednesday", "Thursday",
-    "Friday", "Saturday", "Sunday",
-};
+    "Monday", "Tuesday", "Wednesday", "Thursday",
+    "Friday", "Saturday", "Sunday"};
 
-static const char *ITEM_COLOR_NAME[] = {
-    "Clock",
-    "Desc",
-    "Info",
-};
+static const char *ITEM_COLOR_NAME[COLOR_INTERFACE_NUMBER] = {
+    "Clock", "Desc", "Info"};
+
+static bool is_light_theme(void) {
+  return (xEventGroupGetBits(dwin_event_group) & BIT_LIGHT_THEME) != 0;
+}
+
+static uint16_t adapt_color(uint16_t color) {
+  if (!is_light_theme()) {
+    return color;
+  }
+  switch (color) {
+  case WHITE:
+    return INK;
+  case GREY:
+    return SLATE_DARK;
+  case GREEN:
+  case LEMON:
+    return GREEN_DARK;
+  case RED:
+    return RED_DARK;
+  case ORANGE:
+  case YELLOW:
+    return AMBER_DARK;
+  case CYAN:
+  case SKY:
+  case AQUA:
+    return TEAL_DARK;
+  case VIOLET:
+    return VIOLET_DARK;
+  case BLUE:
+    return BLUE_DARK;
+  default:
+    return color;
+  }
+}
+
+static void print_at(uint16_t x, uint16_t y, uint16_t color, uint8_t font,
+                     const char *fmt, ...) {
+  va_list args;
+  va_start(args, fmt);
+  dwin_vprintf_at(y, x, adapt_color(color), font, fmt, args);
+  va_end(args);
+}
 
 static const char *currency_trend_arrow(currency_state_t state) {
   switch (state) {
@@ -61,477 +97,492 @@ static uint16_t currency_trend_color(currency_state_t state) {
 
 void show_info_handler(const dwin_data_t *main_data, int32_t state,
                        void *event_data) {
-  dwin_set_cursor(1, 17, WHITE, FONT_SECOND_INFO);
   uint8_t mac[8];
-  show_data_send_str("Kitchen clock (%s)", CONFIG_IDF_TARGET);
+  uint16_t y = 52;
+  print_at(18, y, color_INFO, FONT_BODY, "Target: %s", CONFIG_IDF_TARGET);
+  y += 22;
   if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK) {
-    show_data_send_str("\n\r MAC WIFI STA: " MACSTR "", MAC2STR(mac));
+    print_at(18, y, color_INFO, FONT_BODY, "STA MAC: " MACSTR, MAC2STR(mac));
+    y += 22;
   }
   if (esp_read_mac(mac, ESP_MAC_BT) == ESP_OK) {
-    show_data_send_str("\n\r MAC BT : " MACSTR "", MAC2STR(mac));
+    print_at(18, y, color_INFO, FONT_BODY, "BT  MAC: " MACSTR, MAC2STR(mac));
+    y += 22;
   }
-  show_data_send_str("\n\r  Configuration server (WiFi AP)\n\r SSID: %s.\r\n Password: "
-           "%s.\n\r IP: %s",
-           DEVICE_AP_WIFI_SSID, DEVICE_AP_WIFI_PASSWORD, DEVICE_AP_IP);
-  dwin_print_end();
-  dwin_set_cursor(14, 2, WHITE, FONT_SECOND_INFO);
+  print_at(18, y, color_DESC, FONT_BODY, "AP: %s / %s", DEVICE_AP_WIFI_SSID,
+           DEVICE_AP_WIFI_PASSWORD);
+  y += 22;
+  print_at(18, y, color_DESC, FONT_BODY, "URL: %s:%u", DEVICE_AP_IP,
+           DEVICE_AP_SERVER_PORT);
+  y += 26;
+
   esp_chip_info_t chip_info;
-  uint32_t flash_size;
+  uint32_t flash_size = 0;
   esp_chip_info(&chip_info);
-  show_data_send_str("This is %s chip with %d CPU core(s), WiFi%s%s.", CONFIG_IDF_TARGET,
-           chip_info.cores, (chip_info.features & CHIP_FEATURE_BT) ? "/BT" : "",
-           (chip_info.features & CHIP_FEATURE_BLE) ? "/BLE" : "");
-  unsigned major_rev = chip_info.revision / 100;
-  unsigned minor_rev = chip_info.revision % 100;
-  show_data_send_str("\n\r Silicon revision v%d.%d.", major_rev, minor_rev);
-  if (esp_flash_get_size(NULL, &flash_size) == ESP_OK) {
-    show_data_send_str("\n\r %" PRIu32 "MB %s flash",
-             flash_size / (uint32_t)(1024 * 1024),
-             (chip_info.features & CHIP_FEATURE_EMB_FLASH) ? "embedded"
-                                                           : "external");
-    show_data_send_str("\n\r Minimum free heap size: %" PRIu32 " bytes",
-             esp_get_minimum_free_heap_size());
-  }
-  dwin_print_end();
+  esp_flash_get_size(NULL, &flash_size);
+  print_at(18, y, color_INFO, FONT_BODY, "%s rev %d.%d | %uMB | heap %luB",
+           CONFIG_IDF_TARGET, chip_info.revision / 100,
+           chip_info.revision % 100,
+           (unsigned)(flash_size / (1024U * 1024U)),
+           (unsigned long)esp_get_minimum_free_heap_size());
+  y += 24;
 
   const esp_app_desc_t *app_desc = esp_app_get_description();
   if (app_desc != NULL) {
-    dwin_set_cursor(20, 1, WHITE, FONT_SECOND_INFO);
-    show_data_send_str("Firmware: %s\n\rBuilt: %s %s", app_desc->version,
-                       app_desc->date, app_desc->time);
-    dwin_print_end();
+    print_at(18, y, color_DESC, FONT_BODY, "FW %s (%s)", app_desc->version,
+             app_desc->date);
   }
 }
 
 void show_screen_ap(const dwin_data_t *main_data, int32_t state,
-                     void *event_data) {
-  dwin_set_picture(INFO_PIC);
-  vTaskDelay(DELAY_SHOW_ITEM);
-  dwin_set_cursor(2, 2, WHITE, FONT_INFO);
-  if (event_data == NULL) {
-    show_data_send_str("Connect to the AP \n\r with the name \"%s\"\r\n"
-             " and password: \"%s\".\r\n and go to the address \r\n %s",
-             DEVICE_AP_WIFI_SSID, DEVICE_AP_WIFI_PASSWORD, DEVICE_AP_IP);
+                    void *event_data) {
+  print_at(26, 62, color_INFO, FONT_BODY, "Wi-Fi SSID : %s",
+           DEVICE_AP_WIFI_SSID);
+  print_at(26, 92, color_INFO, FONT_BODY, "Password   : %s",
+           DEVICE_AP_WIFI_PASSWORD);
+  print_at(26, 122, color_DESC, FONT_BODY, "Open URL   : %s:%u",
+           DEVICE_AP_IP, DEVICE_AP_SERVER_PORT);
+
+  if (event_data != NULL) {
+    const uint8_t *mac = (const uint8_t *)event_data;
+    const char *action =
+        (state == STATION_JOINE) ? "Connected" : "Disconnected";
+    print_at(26, 168, state == STATION_JOINE ? GREEN : ORANGE, FONT_BODY,
+             "%s: " MACSTR, action, MAC2STR(mac));
   } else {
-    uint8_t *mac = (uint8_t *)event_data;
-    if (state == STATION_JOINE) {
-      show_data_send_str("Station " MACSTR " join.\r\n Go to \"%s\"", MAC2STR(mac),
-               DEVICE_AP_IP);
-    } else {
-      show_data_send_str("Station " MACSTR " leave.", MAC2STR(mac));
-    }
+    print_at(26, 168, color_DESC, FONT_BODY, "Waiting for client...");
   }
-  dwin_print_end();
 }
 
 void show_screen_ssid(const dwin_data_t *main_data, int32_t ap_count,
-                       void *event_data) {
+                      void *event_data) {
   wifi_ap_record_t *ap_info = *(wifi_ap_record_t **)event_data;
-  bool first_page = true;
   if (ap_count == 0) {
-    dwin_set_cursor(1, 0, color_DESC, NORMAL_FONT);
-    show_data_send_str("No WiFi network found");
-    dwin_print_end();
-  } else {
-    int ap_num = 0;
-    dwin_set_cursor(1, 0, color_DESC, NORMAL_FONT);
-    show_data_send_str(" N|       SSID     |Signal|Ch.| Auth.");
-    if (ap_count < 0) {
-      ap_count *= -1;
-      first_page = false;
-      ap_info += MAX_SSID_PEER_SCREEN;
-      ap_num = MAX_SSID_PEER_SCREEN;
-    }
-    dwin_print_end();
-    vTaskDelay(DELAY_SHOW_ITEM / 2);
-    for (int i = 0; ap_num < ap_count && i < MAX_SSID_PEER_SCREEN;
-         i++, ap_num++, ap_info++) {
-      dwin_set_cursor(i + 1, 0, GET_COLOR_AREA(i), NORMAL_FONT);
-      show_data_send_str("\n\r%2d|%15.15s |%6.6s| %2.2d| %s", ap_num + 1, ap_info->ssid,
-               parser_get_rssi_description(ap_info->rssi), ap_info->primary,
-               parser_get_auth_mode(ap_info->authmode));
-      dwin_print_end();
-    }
-    vTaskDelay(DELAY_SHOW_ITEM / 2);
-    if (ap_count > MAX_SSID_PEER_SCREEN) {
-      dwin_draw_text_box(420, 220, 55, 35, BLACK, YELLOW, 2,
-                         first_page ? "Next" : "Prev");
-    }
+    print_at(20, 74, color_DESC, FONT_BODY, "No WiFi network found");
+    return;
+  }
+
+  int ap_num = 0;
+  if (ap_count < 0) {
+    ap_count *= -1;
+    ap_info += MAX_SSID_PEER_SCREEN;
+    ap_num = MAX_SSID_PEER_SCREEN;
+  }
+
+  for (int i = 0; ap_num < ap_count && i < MAX_SSID_PEER_SCREEN;
+       i++, ap_num++, ap_info++) {
+    const uint16_t y = 64 + (uint16_t)i * 18;
+    print_at(14, y, GET_COLOR_AREA(i), FONT_BODY, "%2d %-15.15s %-5.5s %2.2d %s",
+             ap_num + 1, ap_info->ssid,
+             parser_get_rssi_description(ap_info->rssi), ap_info->primary,
+             parser_get_auth_mode(ap_info->authmode));
   }
 }
 
 void show_screen_settings(const dwin_data_t *main_data, int32_t id,
-                           void *event_data) {
+                          void *event_data) {
   EventBits_t xEventGroup = xEventGroupGetBits(dwin_event_group);
-  for (uint8_t i = 0; i < 5; i++) {
-    vTaskDelay(DELAY_SHOW_ITEM / 2);
-    switch (i) {
-    case 0:
-      dwin_set_cursor(0, 7,
-                      xEventGroup & BIT_PROCESS ? COLOR_ENABLE : COLOR_DISABLE,
-                      FONT_SECOND_INFO);
-      if (xEventGroup & BIT_PROCESS) {
-        show_data_send_str("Connection attempt...");
-      } else if (xEventGroup & BIT_CON_STA_OK) {
-        show_data_send_str("WiFi Ok, %s", xEventGroup & BIT_WEATHER_OK ? "weather OK"
-                                : xEventGroup & BIT_RESPONSE_400_SERVER
-                                    ? "bad key"
-                                    : "no internet");
-      } else if (xEventGroup & BIT_SSID_FOUND) {
-        show_data_send_str(" Wrong password WiFi");
-      } else {
-        show_data_send_str(" SSID not found");
-      }
-      show_data_send_str_dwin("  [SEARCH SSID]");
-      break;
-    case 1:
-      dwin_set_cursor(2, 1, GET_COLOR_AREA(AREA_SSID), NORMAL_FONT);
-      show_data_send_str("SSID      : %s", name_SSID);
-      break;
-    case 2:
-      uint16_t color =
-          xEventGroup & BIT_WRONG_API_KEY ? RED : GET_COLOR_AREA(AREA_PASSWORD);
-      dwin_set_cursor(3, 1, color, NORMAL_FONT);
-      show_data_send_str_dwin("Password  : ");
-      if (area_SCREEN != AREA_PASSWORD) {
-        show_data_send_str_dwin("*** WiFi password ***");
-      } else if (xEventGroup & BIT_SECURITY) {
-        show_data_print_hide_pwd(pwd_WIFI);
-      } else {
-        show_data_send_str_dwin(pwd_WIFI);
-      }
-      break;
-    case 3:
-      dwin_set_cursor(4, 1, GET_COLOR_AREA(AREA_CITY), NORMAL_FONT);
-      show_data_send_str("Name city : %s", name_CITY);
-      break;
-    case 4:
-      dwin_set_cursor(5, 1, GET_COLOR_AREA(AREA_API), NORMAL_FONT);
-      show_data_send_str("Key : ");
-      if (area_SCREEN == AREA_API) {
-        show_data_send_str(api_KEY);
-      } else {
-        show_data_send_str("*** Key for openweather.com ***");
-      }
-      break;
-    default:
-      break;
-    }
-    dwin_print_end();
+  uint16_t status_color = COLOR_DISABLE;
+  const char *status_text = "SSID not found";
+  if (xEventGroup & BIT_PROCESS) {
+    status_color = COLOR_ENABLE;
+    status_text = "Connecting...";
+  } else if (xEventGroup & BIT_CON_STA_OK) {
+    status_color = (xEventGroup & BIT_WEATHER_OK) ? GREEN : ORANGE;
+    status_text = (xEventGroup & BIT_WEATHER_OK)            ? "WiFi & Weather OK"
+                  : (xEventGroup & BIT_RESPONSE_400_SERVER) ? "WiFi OK, bad API key"
+                                                            : "WiFi OK, no weather";
+  } else if (xEventGroup & BIT_SSID_FOUND) {
+    status_color = RED;
+    status_text = "Wrong WiFi password";
   }
+  print_at(16, 44, status_color, FONT_BODY, "%s", status_text);
+
+  print_at(20, 70, GET_COLOR_AREA(AREA_SSID), FONT_BODY, "SSID : %s",
+           name_SSID);
+
+  const uint16_t password_color =
+      (xEventGroup & BIT_WRONG_API_KEY) ? RED : GET_COLOR_AREA(AREA_PASSWORD);
+  char masked_password[MAX_STR_LEN + 1U];
+  const char *visible_password = "********";
+  if (area_SCREEN == AREA_PASSWORD) {
+    if ((xEventGroup & BIT_SECURITY) != 0U) {
+      const size_t length = strnlen(pwd_WIFI, MAX_STR_LEN);
+      memset(masked_password, '*', length);
+      masked_password[length] = '\0';
+      visible_password = masked_password;
+    } else {
+      visible_password = pwd_WIFI;
+    }
+  }
+  print_at(20, 93, password_color, FONT_BODY, "Pass : %s", visible_password);
+
+  print_at(20, 116, GET_COLOR_AREA(AREA_CITY), FONT_BODY, "City : %s",
+           name_CITY);
+  print_at(20, 139, GET_COLOR_AREA(AREA_API), FONT_BODY, "API  : %s",
+           area_SCREEN == AREA_API ? api_KEY : "********");
 }
 
 void show_screen_notify(const dwin_data_t *main_data, int32_t cur_day,
-                         void *event_data) {
-  for (uint8_t day_count = 0; day_count < SIZE_WEEK; day_count++) {
-    dwin_set_cursor(day_count, 0, cur_day == day_count ? WHITE : BLUE, 3);
-    show_data_send_str("%.3s %s", WEEK_DAY[day_count],
-             IS_DAY_ACTIVE(day_count) ? MES_ON : MES_OFF);
-    dwin_print_end();
+                        void *event_data) {
+  for (uint8_t day = 0; day < SIZE_WEEK; day++) {
+    const uint16_t y = 51 + (uint16_t)day * 31;
+    const bool active = IS_DAY_ACTIVE(day);
+    print_at(18, y, cur_day == day ? COLOR_ENABLE : COLOR_DISABLE, FONT_BODY,
+             "%.3s", WEEK_DAY[day]);
+    print_at(104, y, active ? GREEN : GREY, FONT_BODY, "%s",
+             active ? "ON" : "OFF");
   }
-  vTaskDelay(DELAY_SHOW_ITEM);
-  show_data_send_in_frame(0, 14, FONT_INFO,
-                IS_DAY_ACTIVE(cur_day) ? COLOR_ENABLE : COLOR_DISABLE,
-                WEEK_DAY[cur_day]);
 
-  bool area_min = false;
-  for (int notif_count = 0, area = 0; notif_count < NOTIF_PER_DAY; area++) {
-    vTaskDelay(DELAY_SHOW_ITEM);
-    dwin_set_cursor(2 + notif_count, 6 + area % 2 * 5, GET_COLOR_AREA(area), 3);
-    show_data_send_str(" %2.2d", area_min ? VALUE_NOTIF_MIN(notif_count, cur_day)
-                                : VALUE_NOTIF_HOUR(notif_count, cur_day));
-    if (area_min) {
-      dwin_print_end();
-      dwin_set_cursor(2 + notif_count, 15,
-                      IS_NOTIF_ACTIVE(notif_count, cur_day) ? YELLOW : CAEN, 3);
-      show_data_send_str_dwin(IS_NOTIF_ACTIVE(notif_count, cur_day) ? MES_ON : MES_OFF);
-      notif_count++;
-    } else {
-      show_data_send_str_dwin("  :");
-    }
-    area_min = !area_min;
-    dwin_print_end();
+  print_at(176, 49, IS_DAY_ACTIVE(cur_day) ? COLOR_ENABLE : COLOR_DISABLE,
+           FONT_BODY, "%s", WEEK_DAY[cur_day]);
+
+  for (int notif = 0; notif < NOTIF_PER_DAY; notif++) {
+    const uint16_t y = 76 + (uint16_t)notif * 25;
+    const uint8_t area_h = (uint8_t)(notif * 2);
+    const uint8_t area_m = (uint8_t)(notif * 2 + 1);
+    const bool active = IS_NOTIF_ACTIVE(notif, cur_day);
+    print_at(186, y, GET_COLOR_AREA(area_h), FONT_BODY, "%2.2d",
+             VALUE_NOTIF_HOUR(notif, cur_day));
+    print_at(262, y, GET_COLOR_AREA(area_m), FONT_BODY, "%2.2d",
+             VALUE_NOTIF_MIN(notif, cur_day));
+    print_at(356, y, active ? GREEN : GREY, FONT_BODY, "%s",
+             active ? "ON" : "OFF");
   }
 }
 
 void show_color_screen_handler(const dwin_data_t *main_data, int32_t id,
                                void *event_data) {
   for (int i = 0; i < COLOR_INTERFACE_NUMBER; i++) {
-    dwin_set_cursor(0, i * 5 + 1, GET_COLOR(colors_INTERFACE[i]), 3);
-    show_data_send_str(" %s%s%s ", area_SCREEN == i ? "[" : " ", ITEM_COLOR_NAME[i],
+    const uint16_t x = 22 + (uint16_t)i * 154;
+    print_at(x, 50, GET_COLOR(colors_INTERFACE[i]), FONT_BODY, "%s%s%s",
+             area_SCREEN == i ? "[" : " ", ITEM_COLOR_NAME[i],
              area_SCREEN == i ? "]" : "");
-    dwin_print_end();
   }
-  uint16_t row = 2, column = 1;
-  vTaskDelay(DELAY_SHOW_ITEM / 2);
-  for (int color_count = 0; color_count < SIZE_USED_COLORS; color_count++) {
-    dwin_set_cursor(row++, column, GET_COLOR(color_count), 3);
-    show_data_send_str("%s %s", COLOR_NAME[color_count],
-             GET_COLOR(color_count) == GET_COLOR(colors_INTERFACE[area_SCREEN])
-                 ? "<--"
-                 : "");
-    if (color_count == SIZE_USED_COLORS / 2) {
-      column = 12;
-      row = 2;
-    }
-    dwin_print_end();
+
+  for (int idx = 0; idx < SIZE_USED_COLORS; idx++) {
+    const uint16_t col = (uint16_t)(idx / 5);
+    const uint16_t row = (uint16_t)(idx % 5);
+    const uint16_t x = 28 + col * 224;
+    const uint16_t y = 90 + row * 24;
+    const bool selected =
+        GET_COLOR(idx) == GET_COLOR(colors_INTERFACE[area_SCREEN]);
+    print_at(x, y, GET_COLOR(idx), FONT_BODY, "%-6s %s", COLOR_NAME[idx],
+             selected ? "<--" : "");
   }
-  dwin_draw_text_box(290, 220, 120, 35, BLACK, YELLOW, 2, "Set color");
+
+  print_at(24, 232, WHITE, FONT_BODY, "Theme: %s",
+           is_light_theme() ? "Light" : "Dark ");
 }
 
 void show_screen_state(const dwin_data_t *main_data, int32_t id,
-                        void *event_data) {
+                       void *event_data) {
   EventBits_t xEventGroup = xEventGroupGetBits(dwin_event_group);
   espnow_device_info_t devices[MAX_SLAVE_DEVICES] = {0};
   const size_t device_count =
       espnow_devices_snapshot(devices, MAX_SLAVE_DEVICES);
   const int64_t now_us = esp_timer_get_time();
 
-  dwin_set_cursor(1, 2, WHITE, FONT_SECOND_INFO);
-  show_data_send_str("ESP-NOW devices (last seen)");
-  dwin_print_end();
+  print_at(16, 48, color_DESC, FONT_BODY, "ESP-NOW devices:");
   for (size_t i = 0; i < MAX_SLAVE_DEVICES; i++) {
-    dwin_set_cursor(3 + (uint16_t)i * 2, 1, WHITE, FONT_SECOND_INFO);
+    const uint16_t y = 70 + (uint16_t)i * 18;
     if (i < device_count) {
-      const int64_t age_sec =
-          (now_us - devices[i].last_seen_us) / 1000000;
-      show_data_send_str("%02X:%02X:%02X:%02X:%02X:%02X RSSI %d dBm %llds",
-                         devices[i].mac[0], devices[i].mac[1],
-                         devices[i].mac[2], devices[i].mac[3],
-                         devices[i].mac[4], devices[i].mac[5],
-                         devices[i].rssi, (long long)age_sec);
+      const int64_t age_sec = (now_us - devices[i].last_seen_us) / 1000000;
+      print_at(16, y, color_INFO, FONT_BODY, "%02X:%02X:%02X %ddBm %llds",
+               devices[i].mac[3], devices[i].mac[4], devices[i].mac[5],
+               devices[i].rssi, (long long)age_sec);
     } else if (device_count == 0 && i == 0) {
-      show_data_send_str("No ESP-NOW packets received yet");
+      print_at(16, y, GREY, FONT_BODY, "No ESP-NOW packets");
     } else {
-      show_data_send_str("                                        ");
+      print_at(16, y, GREY, FONT_BODY, "                       ");
     }
-    dwin_print_end();
   }
 
-  show_data_send_in_frame(5, 45, 1,
-                xEventGroup & BIT_SECURITY ? COLOR_ENABLE : COLOR_DISABLE,
-                xEventGroup & BIT_SECURITY ? "Security ON" : "Security OFF");
-  vTaskDelay(DELAY_SHOW_ITEM);
-  show_data_send_in_frame(9, 45, 1,
-                xEventGroup & BIT_SOUNDS_ALLOW ? COLOR_ENABLE : COLOR_DISABLE,
-                xEventGroup & BIT_SOUNDS_ALLOW ? "Sound ON" : "Sound OFF");
-  vTaskDelay(DELAY_SHOW_ITEM);
-  show_data_send_in_frame(13, 45, 1,
-                xEventGroup & BIT_SNTP_ALLOW ? COLOR_ENABLE : COLOR_DISABLE,
-                xEventGroup & BIT_SNTP_ALLOW ? "SNTP ON" : "STNP OFF");
-  vTaskDelay(DELAY_SHOW_ITEM);
-  dwin_set_cursor(14, 1, COLOR_DISABLE, FONT_SECOND_INFO);
-  show_data_send_str("WiFi: %s.\n\r Weather: %s.\n\r SNTP: %s.",
-           xEventGroup & BIT_CON_STA_OK   ? "connect"
-           : xEventGroup & BIT_SSID_FOUND ? "disconnect\t-\twrong\tpassword"
-                                          : "disconnect\t-\tSSID\tnot\tfound",
-           xEventGroup & BIT_WEATHER_OK ? "work"
-           : xEventGroup & BIT_RESPONSE_400_SERVER &&
-                   xEventGroup & BIT_CON_STA_OK
-               ? "not\twork - wrong key api"
-               : "not\twork - no internet",
-           xEventGroup & BIT_SNTP_ALLOW
-               ? xEventGroup & BIT_SNTP_WORK ? "work" : "not work - no internet"
-               : "denied");
-  dwin_print_end();
-  dwin_draw_text_box(250, 220, 43, 35, BLACK, YELLOW, 2, "Set");
-  dwin_draw_text_box(110, 220, 80, 35, BLACK, YELLOW, 2, "Update");
+  print_at(16, 152, (xEventGroup & BIT_CON_STA_OK) ? GREEN : RED, FONT_BODY,
+           "WiFi: %s",
+           (xEventGroup & BIT_CON_STA_OK) ? "OK"
+           : (xEventGroup & BIT_SSID_FOUND) ? "bad pass"
+                                            : "no SSID");
+  print_at(16, 174, (xEventGroup & BIT_WEATHER_OK) ? GREEN : ORANGE, FONT_BODY,
+           "Weather: %s",
+           (xEventGroup & BIT_WEATHER_OK) ? "OK"
+           : ((xEventGroup & BIT_RESPONSE_400_SERVER) &&
+              (xEventGroup & BIT_CON_STA_OK))
+               ? "bad key"
+               : "offline");
+  print_at(16, 194,
+           (xEventGroup & BIT_SNTP_ALLOW)
+               ? ((xEventGroup & BIT_SNTP_WORK) ? GREEN : ORANGE)
+               : GREY,
+           FONT_BODY, "SNTP: %s",
+           (xEventGroup & BIT_SNTP_ALLOW)
+               ? ((xEventGroup & BIT_SNTP_WORK) ? "OK" : "wait")
+               : "off");
+
+  print_at(356, 68, (xEventGroup & BIT_SECURITY) ? GREEN : GREY, FONT_BODY,
+           "%s", (xEventGroup & BIT_SECURITY) ? "ON" : "OFF");
+  print_at(356, 126, (xEventGroup & BIT_SOUNDS_ALLOW) ? GREEN : GREY, FONT_BODY,
+           "%s", (xEventGroup & BIT_SOUNDS_ALLOW) ? "ON" : "OFF");
+  print_at(356, 184, (xEventGroup & BIT_SNTP_ALLOW) ? GREEN : GREY, FONT_BODY,
+           "%s", (xEventGroup & BIT_SNTP_ALLOW) ? "ON" : "OFF");
 }
 
 void show_clock_handler(const dwin_data_t *main_data, int32_t offset_time,
                         void *event_data) {
   EventBits_t xEventGroup = xEventGroupGetBits(dwin_event_group);
   struct tm *cur_time = (struct tm *)event_data;
-  for (uint8_t i = 0; i < 8; i++) {
-    switch (i) {
-    case 0:
-      dwin_set_cursor(3, 1, GET_COLOR_AREA(i), NORMAL_FONT);
-      show_data_send_str("year 20%2.2d", cur_time->tm_year);
-      break;
-    case 1:
-      dwin_set_cursor(3, 10, GET_COLOR_AREA(i), NORMAL_FONT);
-      show_data_send_str("month %2.2d", cur_time->tm_mon);
-      break;
-    case 2:
-      dwin_set_cursor(3, 18, GET_COLOR_AREA(i), NORMAL_FONT);
-      show_data_send_str("day %2.2d", cur_time->tm_mday);
-      break;
-    case 3:
-      dwin_set_cursor(5, 1, GET_COLOR_AREA(i), NORMAL_FONT);
-      show_data_send_str("hour %2.2d", cur_time->tm_hour);
-      break;
-    case 4:
-      dwin_set_cursor(5, 10, GET_COLOR_AREA(i), NORMAL_FONT);
-      show_data_send_str("min %2.2d", cur_time->tm_min);
-      break;
-    case 5:
-      dwin_set_cursor(5, 18, GET_COLOR_AREA(i), NORMAL_FONT);
-      show_data_send_str("sec %2.2d", cur_time->tm_sec);
-      break;
-    case 6:
-      dwin_set_cursor(0, 2, color_DESC, 1);
-      show_data_send_str("Mode update time [%s], there is %sactual time.",
-               xEventGroup & BIT_SNTP_ALLOW ? "SNTP" : "manual",
-               !(xEventGroup & BIT_IS_TIME) ? "no " : "");
-      break;
-    case 7:
-      dwin_set_cursor(2, 2, color_DESC, 1);
-      show_data_send_str("Service SNTP %s work. Offset time: [+] %+d [-]",
-               xEventGroup & BIT_SNTP_WORK ? "" : "not ", (int)offset_time);
-      break;
-    default:
-      break;
+
+  print_at(24, 51, WHITE, FONT_BODY, "%s",
+           (xEventGroup & BIT_SNTP_ALLOW) ? "SNTP" : "Manual");
+  print_at(134, 51,
+           (xEventGroup & BIT_SNTP_WORK) ? GREEN
+           : (xEventGroup & BIT_IS_TIME) ? color_DESC
+                                         : ORANGE,
+           FONT_BODY, "%s",
+           (xEventGroup & BIT_SNTP_WORK) ? "Sync OK"
+           : (xEventGroup & BIT_IS_TIME) ? "Local"
+                                         : "No time");
+  print_at(380, 51, color_INFO, FONT_BODY, "%+3d", (int)offset_time);
+
+  print_at(78, 98, GET_COLOR_AREA(AREA_YEAR), FONT_BODY, "%4d",
+           1900 + cur_time->tm_year);
+  print_at(238, 98, GET_COLOR_AREA(AREA_MONTH), FONT_BODY, "%2.2d",
+           cur_time->tm_mon);
+  print_at(394, 98, GET_COLOR_AREA(AREA_DAY), FONT_BODY, "%2.2d",
+           cur_time->tm_mday);
+  print_at(78, 136, GET_COLOR_AREA(AREA_HOUR), FONT_BODY, "%2.2d",
+           cur_time->tm_hour);
+  print_at(238, 136, GET_COLOR_AREA(AREA_MIN), FONT_BODY, "%2.2d",
+           cur_time->tm_min);
+  print_at(394, 136, GET_COLOR_AREA(AREA_SEC), FONT_BODY, "%2.2d",
+           cur_time->tm_sec);
+}
+
+static void print_data_age(uint16_t x, uint16_t y, const char *label,
+                           int64_t updated_at_us, int64_t now_us, bool fresh, uint16_t color)
+{
+  char text[36];
+  int64_t minutes;
+  if (!dashboard_data_age_minutes(updated_at_us, now_us, &minutes)) {
+    snprintf(text, sizeof(text), "%s: no data", label);
+  } else if (minutes < 60) {
+    snprintf(text, sizeof(text), "%s: %lldm ago%s", label, (long long)minutes,
+             fresh ? "" : " (old)");
+  } else {
+    snprintf(text, sizeof(text), "%s: %lldh ago%s", label, (long long)(minutes / 60),
+             fresh ? "" : " (old)");
+  }
+  print_at(x, y, fresh ? color : GREY, 1U, "%-27.27s", text);
+}
+
+static bool show_agenda_events(const dwin_data_t *main_data, const struct tm *local_time)
+{
+  agenda_event_t events[2];
+  const size_t count = agenda_upcoming(main_data->agenda_text, local_time, events);
+  if (count == 0U) {
+    return false;
+  }
+  const unsigned int current_minute = (unsigned int)(local_time->tm_hour * 60 + local_time->tm_min);
+  char line[24];
+  for (size_t i = 0U; i < 2U; i++) {
+    line[0] = '\0';
+    if (i < count) {
+      const char tomorrow = current_minute + events[i].minutes_until >= 1440U ? '+' : ' ';
+      snprintf(line, sizeof(line), "%c%02u:%02u %.8s", tomorrow, events[i].hour, events[i].minute, events[i].title);
     }
-    dwin_print_end();
+    print_at(334, (uint16_t)(205U + 11U * i), color_INFO, 1U, "%-16.16s", line);
+  }
+  return true;
+}
+
+static void show_next_panel_event(const dwin_data_t *main_data, const struct tm *local_time, int64_t now_us)
+{
+  char text[32] = "No reminders";
+  unsigned int minutes;
+  const bool clock_valid = (xEventGroupGetBits(dwin_event_group) & BIT_IS_TIME) != 0U;
+  if (main_data->timer_deadline_us == 0 && clock_valid && show_agenda_events(main_data, local_time)) {
+    return;
+  }
+  print_at(334, 205, color_INFO, 1U, "%-16s", "");
+  if (main_data->timer_deadline_us > 0) {
+    if (main_data->timer_deadline_us <= now_us) {
+      snprintf(text, sizeof(text), "Timer done");
+    } else {
+      const long long seconds = (long long)((main_data->timer_deadline_us - now_us + 999999) / 1000000);
+      snprintf(text, sizeof(text), "Timer %02u:%02u:%02u",
+               (unsigned int)(seconds / 3600 % 24), (unsigned int)(seconds / 60 % 60),
+               (unsigned int)(seconds % 60));
+    }
+  } else if (!clock_valid) {
+    snprintf(text, sizeof(text), "Time not set");
+  } else if (dashboard_next_reminder(main_data->notif_data, NOTIF_PER_DAY, local_time->tm_wday,
+                                     local_time->tm_hour, local_time->tm_min, &minutes)) {
+    if (minutes == 0U) {
+      snprintf(text, sizeof(text), "Reminder now");
+    } else if (minutes < 60U) {
+      snprintf(text, sizeof(text), "Reminder %um", minutes);
+    } else if (minutes < 1440U) {
+      snprintf(text, sizeof(text), "Next %uh %um", minutes / 60U, minutes % 60U);
+    } else {
+      snprintf(text, sizeof(text), "Next %ud %uh", minutes / 1440U, minutes / 60U % 24U);
+    }
+  }
+  print_at(334, 216, color_INFO, 1U, "%-16.16s", text);
+}
+
+static void show_room_sensor(const dwin_data_t *main_data, int64_t now_us)
+{
+  room_sensor_sample_t sample;
+  if (!espnow_room_sensor_snapshot(&sample)) {
+    print_at(334, 140, GREY, 1U, "%-16s", "Room: no sensor");
+    print_at(334, 151, GREY, 1U, "%-16s", "");
+    return;
+  }
+
+  const bool fresh = timestamp_is_fresh(sample.updated_at_us, now_us, ROOM_SENSOR_MAX_AGE_US);
+  char reading[24];
+  snprintf(reading, sizeof(reading), "In %.1fC %.0f%%",
+           (double)sample.temperature_centi_c / 100.0,
+           (double)sample.humidity_centi_percent / 100.0);
+  print_at(334, 140, fresh ? color_INFO : GREY, 1U, "%-16.16s", reading);
+  print_at(334, 151, GREY, 1U, "%-16s", fresh ? "" : "Sensor old");
+}
+
+static void show_rain_summary(const dwin_data_t *main_data, bool fresh)
+{
+  const weather_data_t *weather = &main_data->weather_data;
+  uint8_t probability;
+  int64_t slot;
+  const int64_t now_epoch = (int64_t)time(NULL);
+  const bool clock_valid = (xEventGroupGetBits(dwin_event_group) & BIT_IS_TIME) != 0U;
+  if (fresh && clock_valid &&
+      dashboard_next_rain(weather->pop, NUMBER_DATA_WEATHER, weather->first_slot_epoch,
+                          now_epoch, &probability, &slot)) {
+    struct tm local_time;
+    dwin_local_time((time_t)slot, &local_time);
+    print_at(20, 92, color_INFO, 1U, "Rain %u%% at %02d:%02d          ",
+             (unsigned int)probability, local_time.tm_hour, local_time.tm_min);
+  } else {
+    print_at(20, 92, color_DESC, 1U, "%-29.29s", weather->description);
+  }
+}
+
+static void show_panel_details(const dwin_data_t *main_data, int64_t now_us, bool online,
+                               bool has_cached_weather, bool weather_data_fresh)
+{
+  const int64_t weather_updated_at = main_data->weather_data.updated_at_us;
+  print_at(210, 9, GREEN, FONT_BODY, "%s", name_CITY);
+  if (has_cached_weather) {
+    for (int c = 0; c < NUMBER_ITEM_WEATHER; c++) {
+      const uint16_t x = 90 + (uint16_t)c * 77;
+      const int hour = (main_data->weather_data.first_slot_hour + c * STEP_DT_TX) % 24;
+      print_at(x, 52, color_INFO, FONT_BODY, "%2.2d:00", hour);
+      print_at(x, 78, dwin_help_get_color_temp(weather_TEMP[c]), FONT_BODY,
+               "%+.1f", weather_TEMP[c]);
+      print_at(x, 104, PoP[c] > 60 ? VIOLET : color_INFO, FONT_BODY, "%2d%%",
+               PoP[c]);
+      print_at(x, 130, color_DESC, FONT_BODY, "%.1fm/s", weather_WIND[c]);
+      print_at(x, 156, color_DESC, FONT_BODY, "%2d%%", weather_HUMIDITY[c]);
+    }
+  }
+  const int64_t currency_updated_at = main_data->cur_value.updated_at_us;
+  const bool currency_rates_fresh =
+      timestamp_is_fresh(currency_updated_at, now_us, CACHED_SCREEN_DATA_MAX_AGE_US);
+  int64_t currency_age;
+  const bool has_cached_currency = dashboard_data_age_minutes(currency_updated_at, now_us, &currency_age);
+  print_data_age(210, 28, online ? "Weather" : "Weather offline", weather_updated_at, now_us, weather_data_fresh, color_DESC);
+  print_data_age(230, 253, online ? "Rates" : "Rates offline", currency_updated_at, now_us, currency_rates_fresh, color_DESC);
+  if (has_cached_currency && usd_Bay > 0 && usd_Sale > 0 && eur_Bay > 0 &&
+      eur_Sale > 0) {
+    print_at(82, 204, color_INFO, FONT_BODY, "%.2f / %.2f UAH", usd_Bay,
+             usd_Sale);
+    print_at(320, 204, currency_trend_color(usd_State), FONT_BODY, "%s",
+             currency_trend_arrow(usd_State));
+    print_at(82, 234, color_INFO, FONT_BODY, "%.2f / %.2f UAH", eur_Bay,
+             eur_Sale);
+    print_at(320, 234, currency_trend_color(eur_State), FONT_BODY, "%s",
+             currency_trend_arrow(eur_State));
   }
 }
 
 void show_screen_main(const dwin_data_t *main_data, int32_t id,
-                       void *time_pv) {
-  const bool weather_data_fresh =
-      timestamp_is_fresh(main_data->weather_data.updated_at_us,
-                         esp_timer_get_time(), CACHED_SCREEN_DATA_MAX_AGE_US);
-  if ((uint8_t)id == DETAILS_SCREEN) {
-    dwin_set_cursor(0, 9, GREEN, FONT_BUTTON);
-    show_data_send_str_dwin(name_CITY);
-    dwin_print_end();
-    vTaskDelay(DELAY_SHOW_ITEM);
-    if (weather_data_fresh) {
-      dwin_set_cursor(4, 14, color_INFO, FONT_SECOND_INFO);
-      show_data_send_str("%2d:00    %2d:00    %2d:00    %2d:00    %2d:00", dt_TX,
-               (dt_TX + 3) % 24, (dt_TX + 6) % 24, (dt_TX + 9) % 24,
-               (dt_TX + 12) % 24);
-      dwin_print_end();
-      vTaskDelay(DELAY_SHOW_ITEM);
-      dwin_set_cursor(3, 0, PoP[1] > 60 ? VIOLET : color_INFO, FONT_INFO);
-      show_data_send_str("Rain    %2d%%   %2d%%   %2d%%    %2d%%    %2d%%", PoP[0], PoP[1],
-               PoP[2], PoP[3], PoP[4]);
-      dwin_print_end();
-      vTaskDelay(DELAY_SHOW_ITEM);
-      dwin_set_cursor(5, 0, dwin_help_get_color_temp(temp_FEELS_LIKE[0]), FONT_INFO);
-      show_data_send_str("T *C  %+2.1f  %+2.1f  %+2.1f  %+2.1f  %+2.1f", temp_FEELS_LIKE[0],
-               temp_FEELS_LIKE[1], temp_FEELS_LIKE[2], temp_FEELS_LIKE[3],
-               temp_FEELS_LIKE[4]);
-      dwin_print_end();
-      vTaskDelay(DELAY_SHOW_ITEM * 2);
-      dwin_set_color(dwin_help_get_color_temp(temp_FEELS_LIKE[0]), WHITE);
-      dwin_draw_lines(dwin_help_get_y_points(temp_FEELS_LIKE, NUMBER_ITEM_WEATHER, 50),
-                      NUMBER_ITEM_WEATHER, 60, 470, 200);
-    }
-    const bool currency_rates_fresh =
-        timestamp_is_fresh(main_data->cur_value.updated_at_us,
-                           esp_timer_get_time(), CACHED_SCREEN_DATA_MAX_AGE_US);
-    if (currency_rates_fresh && usd_Bay > 0 && usd_Sale > 0 && eur_Bay > 0 &&
-        eur_Sale > 0) {
-      dwin_set_cursor(10, 0, currency_trend_color(usd_State), FONT_INFO);
-      show_data_send_str("%s", currency_trend_arrow(usd_State));
-      dwin_print_end();
-      dwin_set_cursor(10, 2, CAEN, FONT_INFO);
-      show_data_send_str("USD: %.2f / %.2f UAH", usd_Bay, usd_Sale);
-      dwin_print_end();
-      dwin_set_cursor(11, 0, currency_trend_color(eur_State), FONT_INFO);
-      show_data_send_str("%s", currency_trend_arrow(eur_State));
-      dwin_print_end();
-      dwin_set_cursor(11, 2, CAEN, FONT_INFO);
-      show_data_send_str("EUR: %.2f / %.2f UAH", eur_Bay, eur_Sale);
-      dwin_print_end();
-    }
-
-  } else {
-    struct tm *cur_time = (struct tm *)time_pv;
-    for (uint32_t i = 0; i < 5; i++) {
-      switch (i) {
-      case 0: {
-        dwin_set_cursor(3, 3, color_CLOCK, 6);
-        show_data_send_str("%2.2d : %2.2d", cur_time->tm_hour, cur_time->tm_min);
-        break;
-      }
-      case 1: {
-        dwin_set_cursor(8, 11, color_CLOCK, 2);
-        show_data_send_str("%s %d\r\n     %s", WEEK_DAY[cur_time->tm_wday % 7],
-                 cur_time->tm_mday,
-                 (uint8_t)id == IS_NOTIFICATION ? "[!]" : "");
-        break;
-      }
-      case 2: {
-        if (weather_data_fresh && weather_PIC != NO_WEATHER_PIC) {
-          dwin_set_cursor(1, 0, dwin_help_get_color_temp(temp_OUTDOOR), FONT_INFO);
-          show_data_send_str("   Outdoor          t*C %+2.1f\n\r   Feels like       t*C "
-                   "%+2.1f\n\r   Chance of rain       %d%%",
-                   temp_OUTDOOR, temp_FEELS_LIKE[0], PoP[0]);
-        }
-        break;
-      }
-      case 3: {
-        uint16_t pos = WIDTH_SYMB / 2 -
-                       strnlen(description_WEATHER, LEN_BUF_DESCRIPTION) / 2;
-        if (!weather_data_fresh || weather_PIC == NO_WEATHER_PIC)
-          return;
-        dwin_set_cursor(4, pos, LEMON, FONT_BUTTON);
-        show_data_send_str("%s", description_WEATHER);
-        break;
-      }
-      case 4: {
-        if (!weather_data_fresh || weather_PIC == NO_WEATHER_PIC)
-          return;
-        dwin_set_cursor(23, 17, color_INFO, FONT_SECOND_INFO);
-        show_data_send_str("Sunrise  %d:%2.2d  Sunset %d:%2.2d", sunrise_HOUR,
-                 sunrise_MIN, sunset_HOUR, sunset_MIN);
-        break;
-      }
-      default:
-        break;
-      }
-      dwin_print_end();
-    }
+                      void *time_pv) {
+  const int64_t now_us = esp_timer_get_time();
+  if ((uint8_t)id == KEY_TIMER_TICK) {
+    show_next_panel_event(main_data, time_pv, now_us);
+    return;
   }
+  const bool online = (xEventGroupGetBits(dwin_event_group) & BIT_CON_STA_OK) != 0U;
+  const int64_t weather_updated_at = main_data->weather_data.updated_at_us;
+  const bool weather_data_fresh =
+      timestamp_is_fresh(weather_updated_at, now_us, CACHED_SCREEN_DATA_MAX_AGE_US);
+  int64_t weather_age;
+  const bool has_cached_weather = dashboard_data_age_minutes(weather_updated_at, now_us, &weather_age);
+  if ((uint8_t)id == DETAILS_SCREEN) {
+    show_panel_details(main_data, now_us, online, has_cached_weather, weather_data_fresh);
+    return;
+  }
+
+  struct tm *cur_time = (struct tm *)time_pv;
+  print_at(20, 140, color_CLOCK, FONT_BODY, "%s %d",
+           WEEK_DAY[cur_time->tm_wday % 7], cur_time->tm_mday);
+  if ((uint8_t)id == IS_NOTIFICATION) {
+    print_at(260, 140, ORANGE, FONT_BODY, "[!]");
+  }
+  print_at(40, 166, color_CLOCK, FONT_CLOCK, "%2.2d:%2.2d", cur_time->tm_hour,
+           cur_time->tm_min);
+
+  show_next_panel_event(main_data, cur_time, now_us);
+  show_room_sensor(main_data, now_us);
+  if (has_cached_weather && main_data->weather_data.weather_pic != NO_WEATHER_PIC) {
+    print_at(118, 16, dwin_help_get_color_temp(temp_OUTDOOR), FONT_BODY,
+             "%+2.1f C", temp_OUTDOOR);
+    print_at(118, 40, dwin_help_get_color_temp(temp_FEELS_LIKE[0]), FONT_BODY,
+             "%+2.1f C", temp_FEELS_LIKE[0]);
+    print_at(118, 64, color_INFO, FONT_BODY, "%d%% / %d%%", PoP[0],
+             weather_HUMIDITY[0]);
+    show_rain_summary(main_data, weather_data_fresh);
+    print_at(64, 240, color_INFO, FONT_BODY, "%2.2d:%2.2d - %2.2d:%2.2d",
+             sunrise_HOUR, sunrise_MIN, sunset_HOUR, sunset_MIN);
+  } else {
+    print_at(118, 16, GREY, FONT_BODY, "%s", online ? "Waiting..." : "No WiFi");
+    print_at(118, 40, GREY, FONT_BODY, "--");
+    print_at(118, 64, GREY, FONT_BODY, "--");
+  }
+  print_data_age(20, 107, online ? "Weather" : "Weather offline", weather_updated_at, now_us, weather_data_fresh, color_DESC);
 }
 
 void show_screen_timer(const dwin_data_t *main_data, int32_t key,
-                        void *event_data) {
+                       void *event_data) {
+  static int last_timer_minute = -1;
   if ((uint8_t)key == TIMER_RUN) {
-    dwin_set_cursor(0, 5, color_CLOCK, FONT_INFO);
-    show_data_send_str_dwin(asctime(wifi_dwin_get_time_tm()));
-    dwin_print_end();
-    dwin_set_cursor(2, 2,
-                    timer_MIN > 2    ? color_CLOCK
-                    : timer_MIN == 1 ? LEMON
-                                     : ORANGE,
-                    6);
-    if (timer_HOUR) {
-      show_data_send_str("%d : %2.2d : %2.2d", timer_HOUR, timer_MIN, timer_SEC);
-    } else if (timer_MIN) {
-      show_data_send_str("  %d : %2.2d", timer_MIN, timer_SEC);
-    } else {
-      show_data_send_str("    %d", timer_SEC);
+    struct tm now_tm;
+    wifi_dwin_get_time_tm(&now_tm);
+    if (now_tm.tm_min != last_timer_minute) {
+      last_timer_minute = now_tm.tm_min;
+      print_at(196, 56, color_DESC, FONT_BODY, "%2.2d:%2.2d", now_tm.tm_hour,
+               now_tm.tm_min);
     }
-    dwin_print_end();
+    const int hours = main_data->timer_data[INDEX_HOUR_T];
+    const int minutes = main_data->timer_data[INDEX_MIN_T];
+    const int seconds = main_data->timer_data[INDEX_SEC_T];
+    const uint16_t color = minutes > 2 ? color_CLOCK : (minutes == 1 ? LEMON : ORANGE);
+    if (hours != 0) {
+      print_at(56, 118, color, FONT_CLOCK, "%2.2d:%2.2d:%2.2d", hours, minutes, seconds);
+    } else if (minutes != 0) {
+      print_at(110, 118, color, FONT_CLOCK, "%2.2d:%2.2d", minutes, seconds);
+    } else {
+      print_at(190, 118, color, FONT_CLOCK, "%2.2d", seconds);
+    }
   } else {
+    last_timer_minute = -1;
     for (int i = 0; i < SIZE_TIMER; i++) {
-      vTaskDelay(DELAY_SHOW_ITEM / 2);
-      dwin_set_cursor(1, (i + 1) * 2, GET_COLOR_AREA(i), 6);
-      show_data_send_str("%2.2d", timer_DATA[i]);
-      dwin_print_end();
+      const uint16_t x = 44 + (uint16_t)i * 154;
+      print_at(x, 72, GET_COLOR_AREA(i), FONT_CLOCK, "%2.2d", main_data->timer_data[i]);
     }
   }
 }
 
-void welcome() {
-  for (int h_count = 1; h_count < HEIGHT_SYMB; h_count++) {
-    vTaskDelay(DELAY_SHOW_ITEM);
-    for (int w_count = h_count % 2 == 0 ? 5 : 3, countView = 0;
-         w_count < WIDTH_SYMB; countView++) {
-      if (countView % 1000 == 0) {
-        w_count++;
-        if (w_count % (h_count % 2 == 0 ? 2 : 3) == 0) {
-          dwin_set_cursor(h_count, w_count, LEMON, 2);
-          show_data_send_str("%d", (w_count * h_count * 3) % 100);
-          dwin_print_end();
-        }
-      }
-    }
-  }
-  dwin_set_cursor(2, 2, RED, 6);
-  show_data_send_str_dwin("WAIT...");
-  dwin_print_end();
+void welcome(void) {
+  print_at(150, 110, SKY, FONT_LARGE, "Starting...");
 }
