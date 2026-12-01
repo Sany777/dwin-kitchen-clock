@@ -84,7 +84,6 @@
 #define VARIABLE_VALUE 0
 
 #define RESIZE_KEYS_STEP 5
-#define SHIFT_DT_TX 11
 #define STEP_DT_TX 3
 #define WAIT_PROCEES (pdMS_TO_TICKS(5000))
 #define FIRST_WAIT_WIFI_BIT (pdMS_TO_TICKS(1000))
@@ -112,15 +111,12 @@
 static const uint8_t MONTH_DAY[] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
 
 /* weather service*/
-#define NUMBER_DATA_WEATHER 5
+#define NUMBER_DATA_WEATHER 6
 #define MAX_LEN_DESCRIPTION 20
-#define NUMBER_ITEM_WEATHER 5
 #define LEN_BUF_DESCRIPTION (MAX_LEN_DESCRIPTION + 1)
 #define FIRST_URL "https://api.openweathermap.org/data/2.5/forecast?q="
 #define SECOND_URL "&units=metric&cnt=5&appid="
 #define SIZE_URL_BUF (sizeof(FIRST_URL) + sizeof(SECOND_URL) + MAX_STR_LEN + MAX_STR_LEN + 1)
 
 #define SIMPLE_PRIVAT_API "https://api.privatbank.ua/p24api/pubinfo?exchange&coursid=5"
-#define SIZE_SIMPLE_PRIVAT_API sizeof(SIMPLE_PRIVAT_API)
 #define GET_CURRENCY_HOUR 9
-#define CACHED_SCREEN_DATA_MAX_AGE_US (15LL * 60 * 60 * 1000000)

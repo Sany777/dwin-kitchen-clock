@@ -136,46 +136,43 @@ void show_info_handler(const dwin_data_t *main_data, int32_t state,
 
 void show_screen_ap(const dwin_data_t *main_data, int32_t state,
                     void *event_data) {
-  print_at(26, 62, color_INFO, FONT_BODY, "Wi-Fi SSID : %s",
+  print_at(26, 62, color_INFO, 1U, "Wi-Fi SSID : %s",
            DEVICE_AP_WIFI_SSID);
-  print_at(26, 92, color_INFO, FONT_BODY, "Password   : %s",
+  print_at(26, 92, color_INFO, 1U, "Password   : %s",
            DEVICE_AP_WIFI_PASSWORD);
-  print_at(26, 122, color_DESC, FONT_BODY, "Open URL   : %s:%u",
+  print_at(26, 122, color_DESC, 1U, "Open URL   : %s:%u",
            DEVICE_AP_IP, DEVICE_AP_SERVER_PORT);
 
-  if (event_data != NULL) {
+  if ((state == STATION_JOINE || state == STATION_LEAVE) && event_data != NULL) {
     const uint8_t *mac = (const uint8_t *)event_data;
     const char *action =
         (state == STATION_JOINE) ? "Connected" : "Disconnected";
-    print_at(26, 168, state == STATION_JOINE ? GREEN : ORANGE, FONT_BODY,
+    print_at(26, 168, state == STATION_JOINE ? GREEN : ORANGE, 1U,
              "%s: " MACSTR, action, MAC2STR(mac));
   } else {
-    print_at(26, 168, color_DESC, FONT_BODY, "Waiting for client...");
+    print_at(26, 168, color_DESC, 1U, "Waiting for client...");
   }
 }
 
-void show_screen_ssid(const dwin_data_t *main_data, int32_t ap_count,
+void show_screen_ssid(const dwin_data_t *main_data, int32_t command,
                       void *event_data) {
-  wifi_ap_record_t *ap_info = *(wifi_ap_record_t **)event_data;
-  if (ap_count == 0) {
+  if (command != UPDATE_DATA_COMPLETE || event_data == NULL) {
+    return;
+  }
+  wifi_scan_view_t view;
+  memcpy(&view, event_data, sizeof(view));
+  if (view.count == 0U || view.records == NULL) {
     print_at(20, 74, color_DESC, FONT_BODY, "No WiFi network found");
     return;
   }
 
-  int ap_num = 0;
-  if (ap_count < 0) {
-    ap_count *= -1;
-    ap_info += MAX_SSID_PEER_SCREEN;
-    ap_num = MAX_SSID_PEER_SCREEN;
-  }
-
-  for (int i = 0; ap_num < ap_count && i < MAX_SSID_PEER_SCREEN;
-       i++, ap_num++, ap_info++) {
-    const uint16_t y = 64 + (uint16_t)i * 18;
-    print_at(14, y, GET_COLOR_AREA(i), FONT_BODY, "%2d %-15.15s %-5.5s %2.2d %s",
-             ap_num + 1, ap_info->ssid,
-             parser_get_rssi_description(ap_info->rssi), ap_info->primary,
-             parser_get_auth_mode(ap_info->authmode));
+  for (uint8_t row = 0; row < view.count; row++) {
+    const wifi_ap_record_t *record = &view.records[row];
+    const uint16_t y = 65 + (uint16_t)row * 18;
+    print_at(14, y, GET_COLOR_AREA(row), 1U, "%2u %-32.32s %-5.5s %3u %.7s",
+             (unsigned int)view.first + row + 1U, record->ssid,
+             parser_get_rssi_description(record->rssi), (unsigned int)record->primary,
+             parser_get_auth_mode(record->authmode));
   }
 }
 
@@ -198,11 +195,11 @@ void show_screen_settings(const dwin_data_t *main_data, int32_t id,
   }
   print_at(16, 44, status_color, FONT_BODY, "%s", status_text);
 
-  print_at(20, 70, GET_COLOR_AREA(AREA_SSID), FONT_BODY, "SSID : %s",
+  print_at(20, 70, GET_COLOR_AREA(AREA_SSID), 1U, "SSID : %s",
            name_SSID);
 
-  const uint16_t password_color =
-      (xEventGroup & BIT_WRONG_API_KEY) ? RED : GET_COLOR_AREA(AREA_PASSWORD);
+  const uint16_t api_color =
+      (xEventGroup & BIT_WRONG_API_KEY) ? RED : GET_COLOR_AREA(AREA_API);
   char masked_password[MAX_STR_LEN + 1U];
   const char *visible_password = "********";
   if (area_SCREEN == AREA_PASSWORD) {
@@ -215,11 +212,11 @@ void show_screen_settings(const dwin_data_t *main_data, int32_t id,
       visible_password = pwd_WIFI;
     }
   }
-  print_at(20, 93, password_color, FONT_BODY, "Pass : %s", visible_password);
+  print_at(20, 93, GET_COLOR_AREA(AREA_PASSWORD), 1U, "Pass : %.48s", visible_password);
 
-  print_at(20, 116, GET_COLOR_AREA(AREA_CITY), FONT_BODY, "City : %s",
+  print_at(20, 116, GET_COLOR_AREA(AREA_CITY), 1U, "City : %s",
            name_CITY);
-  print_at(20, 139, GET_COLOR_AREA(AREA_API), FONT_BODY, "API  : %s",
+  print_at(20, 139, api_color, 1U, "API  : %s",
            area_SCREEN == AREA_API ? api_KEY : "********");
 }
 
@@ -271,7 +268,7 @@ void show_color_screen_handler(const dwin_data_t *main_data, int32_t id,
              selected ? "<--" : "");
   }
 
-  print_at(24, 232, WHITE, FONT_BODY, "Theme: %s",
+  print_at(24, 232, WHITE, 1U, "Text palette: %s",
            is_light_theme() ? "Light" : "Dark ");
 }
 
@@ -366,13 +363,13 @@ static void print_data_age(uint16_t x, uint16_t y, const char *label,
   if (!dashboard_data_age_minutes(updated_at_us, now_us, &minutes)) {
     snprintf(text, sizeof(text), "%s: no data", label);
   } else if (minutes < 60) {
-    snprintf(text, sizeof(text), "%s: %lldm ago%s", label, (long long)minutes,
-             fresh ? "" : " (old)");
+    snprintf(text, sizeof(text), "%s: %lldm%s", label, (long long)minutes,
+             fresh ? "" : " expired");
   } else {
-    snprintf(text, sizeof(text), "%s: %lldh ago%s", label, (long long)(minutes / 60),
-             fresh ? "" : " (old)");
+    snprintf(text, sizeof(text), "%s: %lldh%s", label, (long long)(minutes / 60),
+             fresh ? "" : " expired");
   }
-  print_at(x, y, fresh ? color : GREY, 1U, "%-27.27s", text);
+  print_at(x, y, fresh ? color : GREY, 1U, "%-25.25s", text);
 }
 
 static bool show_agenda_events(const dwin_data_t *main_data, const struct tm *local_time)
@@ -467,42 +464,82 @@ static void show_rain_summary(const dwin_data_t *main_data, bool fresh)
   }
 }
 
+static void show_feels_like(const weather_data_t *weather, unsigned int slot,
+                            uint16_t x, uint16_t y, bool with_unit)
+{
+  if ((weather->feels_like_mask & (1U << slot)) == 0U) {
+    print_at(x, y, GREY, 1U, "--");
+    return;
+  }
+  const float value = weather->feels_like[slot];
+  print_at(x, y, dwin_help_get_color_temp(value), 1U, with_unit ? "%+.1f C" : "%+.1f", value);
+}
+
+static void show_forecast_columns(const dwin_data_t *main_data)
+{
+  const weather_data_t *weather = &main_data->weather_data;
+  for (unsigned int slot = 0; slot < NUMBER_DATA_WEATHER; slot++) {
+    const uint16_t x = (uint16_t)(79U + slot * 65U);
+    if (slot >= weather->forecast_count) {
+      print_at(x, 64, GREY, 1U, "--");
+      continue;
+    }
+    if (weather->first_slot_epoch > 0) {
+      const int64_t epoch = weather->first_slot_epoch + (int64_t)slot * STEP_DT_TX * 3600;
+      struct tm local_time;
+      dwin_local_time((time_t)epoch, &local_time);
+      print_at(x, 64, color_INFO, 1U, "%02d:%02d", local_time.tm_hour, local_time.tm_min);
+    } else {
+      print_at(x, 64, GREY, 1U, "--");
+    }
+    print_at(x, 104, dwin_help_get_color_temp(weather->temp[slot]), 1U, "%+.1f", weather->temp[slot]);
+    show_feels_like(weather, slot, x, 144, false);
+    print_at(x, 184, weather->pop[slot] > 60 ? VIOLET : color_INFO, 1U, "%u%%",
+             (unsigned int)weather->pop[slot]);
+    print_at(x, 224, color_DESC, 1U, "%.1fm/s", weather->wind_speed[slot]);
+  }
+}
+
 static void show_panel_details(const dwin_data_t *main_data, int64_t now_us, bool online,
-                               bool has_cached_weather, bool weather_data_fresh)
+                               bool weather_data_fresh)
 {
   const int64_t weather_updated_at = main_data->weather_data.updated_at_us;
-  print_at(210, 9, GREEN, FONT_BODY, "%s", name_CITY);
-  if (has_cached_weather) {
-    for (int c = 0; c < NUMBER_ITEM_WEATHER; c++) {
-      const uint16_t x = 90 + (uint16_t)c * 77;
-      const int hour = (main_data->weather_data.first_slot_hour + c * STEP_DT_TX) % 24;
-      print_at(x, 52, color_INFO, FONT_BODY, "%2.2d:00", hour);
-      print_at(x, 78, dwin_help_get_color_temp(weather_TEMP[c]), FONT_BODY,
-               "%+.1f", weather_TEMP[c]);
-      print_at(x, 104, PoP[c] > 60 ? VIOLET : color_INFO, FONT_BODY, "%2d%%",
-               PoP[c]);
-      print_at(x, 130, color_DESC, FONT_BODY, "%.1fm/s", weather_WIND[c]);
-      print_at(x, 156, color_DESC, FONT_BODY, "%2d%%", weather_HUMIDITY[c]);
-    }
+  const int64_t rates_updated_at = main_data->cur_value.updated_at_us;
+  const bool rates_fresh =
+      dwin_panel_sample_is_current(rates_updated_at, now_us);
+  print_at(16, 8, GREEN, 1U, "%.40s", name_CITY);
+  print_data_age(16, 23, online ? "Weather" : "WX offline",
+                 weather_updated_at, now_us, weather_data_fresh, color_DESC);
+  print_data_age(225, 23, "Rates", rates_updated_at, now_us, rates_fresh, color_DESC);
+  if (weather_data_fresh) {
+    show_forecast_columns(main_data);
+  } else {
+    print_at(87, 64, GREY, 1U, "No current forecast");
   }
-  const int64_t currency_updated_at = main_data->cur_value.updated_at_us;
-  const bool currency_rates_fresh =
-      timestamp_is_fresh(currency_updated_at, now_us, CACHED_SCREEN_DATA_MAX_AGE_US);
-  int64_t currency_age;
-  const bool has_cached_currency = dashboard_data_age_minutes(currency_updated_at, now_us, &currency_age);
-  print_data_age(210, 28, online ? "Weather" : "Weather offline", weather_updated_at, now_us, weather_data_fresh, color_DESC);
-  print_data_age(230, 253, online ? "Rates" : "Rates offline", currency_updated_at, now_us, currency_rates_fresh, color_DESC);
-  if (has_cached_currency && usd_Bay > 0 && usd_Sale > 0 && eur_Bay > 0 &&
-      eur_Sale > 0) {
-    print_at(82, 204, color_INFO, FONT_BODY, "%.2f / %.2f UAH", usd_Bay,
-             usd_Sale);
-    print_at(320, 204, currency_trend_color(usd_State), FONT_BODY, "%s",
-             currency_trend_arrow(usd_State));
-    print_at(82, 234, color_INFO, FONT_BODY, "%.2f / %.2f UAH", eur_Bay,
-             eur_Sale);
-    print_at(320, 234, currency_trend_color(eur_State), FONT_BODY, "%s",
-             currency_trend_arrow(eur_State));
+}
+
+static void show_currency_row(uint16_t y, float buy, float sell, currency_state_t trend,
+                              bool visible, uint16_t info_color)
+{
+  if (!visible || buy <= 0.0f || sell <= 0.0f) {
+    print_at(211, y, GREY, 1U, " -- / -- ");
+    return;
   }
+  char rates[12];
+  const int size = snprintf(rates, sizeof(rates), "%5.2f/%5.2f", buy, sell);
+  if (size != (int)sizeof(rates) - 1) {
+    print_at(211, y, GREY, 1U, " -- / -- ");
+    return;
+  }
+  print_at(211, y, info_color, 1U, "%s", rates);
+  print_at(301, y, currency_trend_color(trend), 1U, "%s", currency_trend_arrow(trend));
+}
+
+static void show_main_rates(const dwin_data_t *main_data, int64_t now_us)
+{
+  const bool fresh = dwin_panel_sample_is_current(main_data->cur_value.updated_at_us, now_us);
+  show_currency_row(16, usd_Bay, usd_Sale, usd_State, fresh, color_INFO);
+  show_currency_row(40, eur_Bay, eur_Sale, eur_State, fresh, color_INFO);
 }
 
 void show_screen_main(const dwin_data_t *main_data, int32_t id,
@@ -515,11 +552,9 @@ void show_screen_main(const dwin_data_t *main_data, int32_t id,
   const bool online = (xEventGroupGetBits(dwin_event_group) & BIT_CON_STA_OK) != 0U;
   const int64_t weather_updated_at = main_data->weather_data.updated_at_us;
   const bool weather_data_fresh =
-      timestamp_is_fresh(weather_updated_at, now_us, CACHED_SCREEN_DATA_MAX_AGE_US);
-  int64_t weather_age;
-  const bool has_cached_weather = dashboard_data_age_minutes(weather_updated_at, now_us, &weather_age);
+      dwin_panel_sample_is_current(weather_updated_at, now_us);
   if ((uint8_t)id == DETAILS_SCREEN) {
-    show_panel_details(main_data, now_us, online, has_cached_weather, weather_data_fresh);
+    show_panel_details(main_data, now_us, online, weather_data_fresh);
     return;
   }
 
@@ -534,22 +569,21 @@ void show_screen_main(const dwin_data_t *main_data, int32_t id,
 
   show_next_panel_event(main_data, cur_time, now_us);
   show_room_sensor(main_data, now_us);
-  if (has_cached_weather && main_data->weather_data.weather_pic != NO_WEATHER_PIC) {
-    print_at(118, 16, dwin_help_get_color_temp(temp_OUTDOOR), FONT_BODY,
+  if (weather_data_fresh && main_data->weather_data.weather_pic != NO_WEATHER_PIC) {
+    print_at(76, 16, dwin_help_get_color_temp(temp_OUTDOOR), 1U,
              "%+2.1f C", temp_OUTDOOR);
-    print_at(118, 40, dwin_help_get_color_temp(temp_FEELS_LIKE[0]), FONT_BODY,
-             "%+2.1f C", temp_FEELS_LIKE[0]);
-    print_at(118, 64, color_INFO, FONT_BODY, "%d%% / %d%%", PoP[0],
-             weather_HUMIDITY[0]);
+    show_feels_like(&main_data->weather_data, 0, 76, 40, true);
+    print_at(76, 64, color_INFO, 1U, "%u%%", (unsigned int)PoP[0]);
     show_rain_summary(main_data, weather_data_fresh);
     print_at(64, 240, color_INFO, FONT_BODY, "%2.2d:%2.2d - %2.2d:%2.2d",
              sunrise_HOUR, sunrise_MIN, sunset_HOUR, sunset_MIN);
   } else {
-    print_at(118, 16, GREY, FONT_BODY, "%s", online ? "Waiting..." : "No WiFi");
-    print_at(118, 40, GREY, FONT_BODY, "--");
-    print_at(118, 64, GREY, FONT_BODY, "--");
+    print_at(76, 16, GREY, 1U, "%s", online ? "Wait" : "Offline");
+    print_at(76, 40, GREY, 1U, "--");
+    print_at(76, 64, GREY, 1U, "--");
+    print_at(20, 92, GREY, 1U, "No forecast");
   }
-  print_data_age(20, 107, online ? "Weather" : "Weather offline", weather_updated_at, now_us, weather_data_fresh, color_DESC);
+  show_main_rates(main_data, now_us);
 }
 
 void show_screen_timer(const dwin_data_t *main_data, int32_t key,

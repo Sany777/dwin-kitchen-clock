@@ -165,6 +165,7 @@ void vTaskDelay(TickType_t ticks)
 
 void dwin_timer_set_new_command(uint8_t command)
 {
+    if (command == STATION_JOINE) return;
     if (command == MAIN_SCREEN) {
         fallbacks++;
     } else if (command == GET_WEATHER) {
@@ -198,12 +199,30 @@ void espnow_devices_init(void)
 {
 }
 
-void show_screen(int32_t command, const void *payload, size_t size)
+static unsigned int ap_renders;
+static int32_t ap_command;
+static uint8_t ap_mac[SIZE_MAC];
+
+void show_screen_for(uint8_t screen, int32_t command, const void *payload, size_t size)
 {
-    (void)command;
-    (void)payload;
-    (void)size;
-    assert(false);
+    assert(screen == SERVER_SCREEN && payload != NULL && size == SIZE_MAC);
+    ap_renders++;
+    ap_command = command;
+    memcpy(ap_mac, payload, size);
+}
+
+static void test_ap_client_events(void)
+{
+    const wifi_event_ap_staconnected_t join = {.mac = {1, 2, 3, 4, 5, 6}};
+    const wifi_event_ap_stadisconnected_t leave = {.mac = {7, 8, 9, 10, 11, 12}};
+    ap_handler(&device, WIFI_EVENT, WIFI_EVENT_AP_STACONNECTED, (void *)&join);
+    assert(ap_renders == 1U && ap_command == STATION_JOINE);
+    assert(memcmp(ap_mac, join.mac, SIZE_MAC) == 0);
+    ap_handler(&device, WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED, NULL);
+    assert(ap_renders == 1U);
+    ap_handler(&device, WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED, (void *)&leave);
+    assert(ap_renders == 2U && ap_command == STATION_LEAVE);
+    assert(memcmp(ap_mac, leave.mac, SIZE_MAC) == 0);
 }
 
 static void test_router_returns(void)
@@ -264,6 +283,7 @@ static void test_connect_error_on_start(void)
 
 int main(void)
 {
+    test_ap_client_events();
     strcpy(device.ssid_name, "example");
     strcpy(device.pwd_wifi, "example-password");
     bits = BIT_DENIED_STA;

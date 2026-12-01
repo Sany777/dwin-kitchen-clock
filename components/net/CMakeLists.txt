@@ -1,4 +1,4 @@
-idf_component_register(SRCS "dwin_server.c" "dwin_services.c" "http_body.c" "ota_upload.c" "dwin_boot_upload.c" "web_dashboard.c"
+idf_component_register(SRCS "dwin_server.c" "dwin_services.c" "dwin_service_payload.c" "http_body.c" "ota_upload.c" "dwin_boot_upload.c" "web_dashboard.c"
                        INCLUDE_DIRS "includes"
                        REQUIRES core wifi dwin_screen esp_timer esp_http_client esp_http_server mbedtls json
                                 app_update esp_app_format esp_partition driver esp_driver_uart esp_hw_support

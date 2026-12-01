@@ -17,12 +17,7 @@
 #define sunset_HOUR (main_data->weather_data.sunset_hour)
 #define sunset_MIN (main_data->weather_data.sunset_min)
 #define PoP (main_data->weather_data.pop)
-#define weather_HUMIDITY (main_data->weather_data.humidity)
-#define weather_TEMP (main_data->weather_data.temp)
-#define temp_FEELS_LIKE (main_data->weather_data.feels_like)
-#define weather_WIND (main_data->weather_data.wind_speed)
 #define temp_OUTDOOR (main_data->weather_data.outdoor)
-#define description_WEATHER (main_data->weather_data.description)
 /*for main_data instance*/
 #define area_SCREEN (main_data->area)
 #define pwd_WIFI (main_data->pwd_wifi)
@@ -156,9 +151,6 @@
 
 #define KEY_IS_AREA_TIMERS(key_from_dwin)                                                                              \
     ((key_from_dwin) >= KEY_START_AREA && (key_from_dwin) < KEY_START_AREA + END_AREA_TIMERS)
-
-#define KEY_IS_AREA_STOP_TIMER(key_from_dwin)                                                                          \
-    ((key_from_dwin) >= KEY_START_AREA && (key_from_dwin) < KEY_START_AREA + END_AREA_STOP_TIMERS)
 
 #define KEY_IS_AREA_NOTIF(key_from_dwin)                                                                               \
     ((key_from_dwin) >= KEY_START_AREA && (key_from_dwin) < KEY_START_AREA + END_AREA_NOTIFICATIONS)

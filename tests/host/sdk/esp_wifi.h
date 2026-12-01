@@ -56,4 +56,18 @@ esp_err_t esp_wifi_stop(void);
 enum { WIFI_REASON_NO_AP_FOUND = 201, WIFI_REASON_HANDSHAKE_TIMEOUT = 204 };
 typedef struct { uint8_t reason; } wifi_event_sta_disconnected_t;
 typedef struct { uint8_t mac[6]; } wifi_event_ap_staconnected_t;
+typedef struct { uint8_t mac[6]; } wifi_event_ap_stadisconnected_t;
 esp_err_t esp_wifi_connect(void);
+
+typedef struct {
+    uint8_t ssid[33];
+    uint8_t primary;
+    int8_t rssi;
+    int authmode;
+} wifi_ap_record_t;
+
+typedef struct wifi_scan_config wifi_scan_config_t;
+esp_err_t esp_wifi_clear_ap_list(void);
+esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *config, bool block);
+esp_err_t esp_wifi_scan_get_ap_num(uint16_t *count);
+esp_err_t esp_wifi_scan_get_ap_records(uint16_t *count, wifi_ap_record_t *records);

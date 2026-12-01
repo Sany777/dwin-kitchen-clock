@@ -103,7 +103,7 @@ foreach(scenario IN ITEMS timer timer_queue_full timer_registration display disp
   set_tests_properties(${scenario} PROPERTIES LABELS integration TIMEOUT 10)
 endforeach()
 
-foreach(scenario IN ITEMS timer_capacity timer_duration_edit timer_without_queue timer_lifecycle timer_missed_ticks background_timer timer_parallel_registration timer_registration_rollback)
+foreach(scenario IN ITEMS timer_capacity timer_duration_edit timer_without_queue timer_lifecycle timer_missed_ticks background_timer timer_parallel_registration timer_registration_rollback timer_picture_rollback)
   add_test(NAME ${scenario} COMMAND test_app_integration ${scenario})
   set_tests_properties(${scenario} PROPERTIES LABELS "core;integration" TIMEOUT 10)
 endforeach()
@@ -133,12 +133,46 @@ if(HOST_NETWORK_TESTS)
     target_link_libraries(test_app_integration PRIVATE PkgConfig::CJSON)
     target_link_libraries(test_web_dashboard PRIVATE PkgConfig::CJSON)
   endif()
+  add_executable(test_dwin_panel test_dwin_panel.c
+    "${components}/app/screen_handlers.c"
+    "${components}/app/show_screen_handlers.c"
+    "${components}/dwin_screen/parser.c"
+    "${components}/core/agenda.c"
+    "${components}/core/dashboard_utils.c"
+    "${components}/core/freshness_utils.c"
+    "${components}/core/math_utils.c"
+    "${components}/core/string_utils.c"
+    "${components}/dwin_screen/dwin_drivers.c"
+    "${components}/dwin_screen/dwin_help.c")
+  target_include_directories(test_dwin_panel PRIVATE sdk
+    "${components}/core/includes"
+    "${components}/app/includes"
+    "${components}/dwin_screen/includes"
+    "${components}/net/includes"
+    "${components}/wifi/includes")
+  target_compile_options(test_dwin_panel PRIVATE -ffunction-sections -fdata-sections -Wno-unused-parameter)
+  target_link_options(test_dwin_panel PRIVATE -Wl,--gc-sections -Wl,--wrap=time)
+  if(TARGET host_cjson)
+    target_link_libraries(test_dwin_panel PRIVATE host_cjson)
+  else()
+    target_link_libraries(test_dwin_panel PRIVATE PkgConfig::CJSON)
+  endif()
+  foreach(scenario IN ITEMS lifetime empty wifi_scan ap settings)
+    add_test(NAME dwin_panel_${scenario} COMMAND test_dwin_panel ${scenario})
+    set_tests_properties(dwin_panel_${scenario} PROPERTIES LABELS "core;integration;dwin" TIMEOUT 10)
+  endforeach()
+
   target_sources(test_app_integration PRIVATE
     fake_http.c
     "${components}/dwin_screen/parser.c"
-    "${components}/net/dwin_services.c")
+    "${components}/net/dwin_services.c"
+    "${components}/net/dwin_service_payload.c")
+  foreach(scenario IN ITEMS currency_publication weather_rates_queue)
+    add_test(NAME ${scenario} COMMAND test_app_integration ${scenario})
+    set_tests_properties(${scenario} PROPERTIES LABELS "integration;network" TIMEOUT 10)
+  endforeach()
   target_compile_definitions(test_app_integration PRIVATE HOST_NETWORK_TESTS)
-  foreach(scenario IN ITEMS success incomplete timeout short_timestamp reconnect numeric_types)
+  foreach(scenario IN ITEMS success incomplete timeout short_timestamp reconnect numeric_types invalid_first bad_json)
     add_test(NAME weather_${scenario} COMMAND test_app_integration weather_${scenario})
     set_tests_properties(weather_${scenario} PROPERTIES LABELS "integration;network" TIMEOUT 10)
   endforeach()
@@ -212,12 +246,32 @@ target_compile_features(test_wifi_mode PRIVATE c_std_11)
 add_test(NAME wifi_mode COMMAND test_wifi_mode)
 set_tests_properties(wifi_mode PROPERTIES LABELS "network;integration" TIMEOUT 10)
 
+option(HOST_REQUIRE_NODE_TESTS "Fail configuration when Node.js host tests cannot run" OFF)
 find_program(HOST_NODE_EXECUTABLE NAMES node nodejs)
 if(HOST_NODE_EXECUTABLE)
   execute_process(COMMAND "${HOST_NODE_EXECUTABLE}" -p "Number(process.versions.node.split('.')[0])"
     RESULT_VARIABLE node_result OUTPUT_VARIABLE node_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
   if(node_result STREQUAL "0" AND node_version GREATER_EQUAL 18)
+    set(host_web_tests_enabled TRUE)
     add_test(NAME web_settings COMMAND "${HOST_NODE_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_web_settings.mjs")
-    set_tests_properties(web_settings PROPERTIES LABELS "network;unit" TIMEOUT 10)
+    set_tests_properties(web_settings PROPERTIES LABELS "network;unit;web" TIMEOUT 10)
+    foreach(scenario IN ITEMS polling aquarium)
+      add_test(NAME web_${scenario} COMMAND "${HOST_NODE_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_web_dashboard.mjs" ${scenario})
+      set_tests_properties(web_${scenario} PROPERTIES LABELS "web;network" TIMEOUT 10)
+    endforeach()
   endif()
+endif()
+
+if(HOST_REQUIRE_NODE_TESTS AND NOT host_web_tests_enabled)
+  message(FATAL_ERROR "Node.js 18 or newer is required for host web tests")
+endif()
+
+option(HOST_DWIN_ASSETS_TESTS "Verify generated DWIN layouts and deployed BMP assets" OFF)
+if(HOST_DWIN_ASSETS_TESTS)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME dwin_assets_layout COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/test_dwin_layout.py")
+  set_tests_properties(dwin_assets_layout PROPERTIES
+    LABELS "assets;dwin" TIMEOUT 15 WORKING_DIRECTORY "${components}/..")
 endif()

@@ -102,12 +102,12 @@ typedef struct {
     uint8_t sunset_hour;
     uint8_t sunset_min;
     /*receive time*/
-    uint8_t first_slot_hour;
+    uint8_t forecast_count;
+    uint8_t feels_like_mask;
     int64_t first_slot_epoch;
     float outdoor;
     char description[LEN_BUF_DESCRIPTION];
     uint8_t pop[NUMBER_DATA_WEATHER];
-    uint8_t humidity[NUMBER_DATA_WEATHER];
     float temp[NUMBER_DATA_WEATHER];
     float feels_like[NUMBER_DATA_WEATHER];
     float wind_speed[NUMBER_DATA_WEATHER];

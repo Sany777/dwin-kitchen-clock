@@ -44,8 +44,11 @@ static void start_countdown(dwin_data_t *data)
     const esp_err_t result = dwin_timer_set_periodic_event(KEY_TIMER_TICK, 1U, RELOAD_COUNT);
     if (result != ESP_OK) {
         set_timer_deadline(data, 0);
+        dwin_set_picture(TIMER_STOP_PIC);
         dwin_clock_on(10, 200, WHITE, 2);
         ESP_LOGW("Timer", "Could not start countdown: %s", esp_err_to_name(result));
+    } else {
+        dwin_set_picture(TIMER_RUN_PIC);
     }
 }
 

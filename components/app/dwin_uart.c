@@ -4,6 +4,7 @@
 #include "dwin_timer.h"
 #include "wifi_dwin.h"
 #include "dwin_help.h"
+#include "parser.h"
 #include "driver/gpio.h"
 
 #define DWIN_FRAME_END_SIZE 4
@@ -39,20 +40,14 @@ handle_dwin_frame(const uint8_t *frame, size_t length)
                      (unsigned)touch.command, (unsigned)touch.symbol);
         }
     } else if (frame[INDEX_IDENTIF_DATA_IN_RX] == KEY_GET_CLOCK) {
-        if (length < 14) {
-            ESP_LOGW("Uart", "Ignoring short clock frame (%u bytes)", (unsigned)length);
+        struct tm decoded;
+        if (!dwin_parse_rtc_time(frame, length, &decoded)) {
+            ESP_LOGW("Uart", "Ignoring invalid RTC frame");
             return;
         }
-        struct tm tm_time = {
-            .tm_year = HEX_TO_DEC(frame[3]) + 100,
-            .tm_mon  = HEX_TO_DEC(frame[4]),
-            .tm_mday = HEX_TO_DEC(frame[5]),
-            .tm_hour = HEX_TO_DEC(frame[7]),
-            .tm_min  = HEX_TO_DEC(frame[8]),
-            .tm_sec  = HEX_TO_DEC(frame[9]),
-        };
-        if (tm_time.tm_year >= 123 && tm_time.tm_year < 223) {
-            struct timeval tv = {.tv_sec = mktime(&tm_time)};
+        const time_t timestamp = mktime(&decoded);
+        if (timestamp != (time_t)-1) {
+            struct timeval tv = {.tv_sec = timestamp};
             set_time_tv(&tv);
             xEventGroupSetBits(dwin_event_group, BIT_DWIN_RTC_RECEIVED);
         }

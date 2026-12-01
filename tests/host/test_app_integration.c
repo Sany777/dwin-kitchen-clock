@@ -1,6 +1,7 @@
 #include "driver/gpio.h"
 #include "driver/uart.h"
 #include "dwin_drivers.h"
+#include "dwin_commands.h"
 #include "dwin_events.h"
 #include "dwin_help.h"
 #include "dwin_memory.h"
@@ -9,9 +10,10 @@
 #include "fake_nvs.h"
 #include "wifi_dwin.h"
 
+#include "freshness_utils.h"
+
 #ifdef HOST_NETWORK_TESTS
 #include "fake_http.h"
-#include "freshness_utils.h"
 #endif
 
 #include <assert.h>
@@ -39,12 +41,14 @@ static bool timer_delete_fails;
 static int critical_sections;
 static int64_t now_us = 123456789;
 static unsigned int frames_buzzer;
+static uint8_t last_picture_written;
 static unsigned int rtc_requests;
 static unsigned int rtc_waits;
 static unsigned int rtc_reply_on_attempt;
 static unsigned int renders;
 static int32_t rendered_command;
 static uint8_t rendered_value;
+static currency_t rendered_rates;
 static uint8_t received_touch_symbol;
 static jmp_buf task_exit;
 static void (*on_empty)(void);
@@ -293,6 +297,9 @@ uart_write_bytes(int port, const void *data, size_t size)
 {
     assert(port == DEVICE_DWIN_UART_PORT);
     const uint8_t *bytes = data;
+    if (size == 7U && bytes[0] == FRAME_HEADER && bytes[1] == COMMAND_SET_PIC) {
+        last_picture_written = bytes[2];
+    }
     if (size == 7 && bytes[0] == 0xAA && bytes[1] == 0x79) {
         assert(bytes[2] == DEVICE_BUZZER_LOUD_LEVEL);
         frames_buzzer++;
@@ -346,6 +353,7 @@ record_render(const dwin_data_t *data, int32_t command, const void *payload)
     renders++;
     rendered_command = command;
     rendered_value   = *(const uint8_t *)payload;
+    rendered_rates   = data->cur_value;
 }
 
 #define STUB_RENDER(name)                                                                                              \
@@ -631,6 +639,25 @@ test_timer_registration_rollback(void)
 }
 
 static void
+test_timer_picture_rollback(void)
+{
+    cur_screen_id = TIMER_SCREEN;
+    screen_handler_timer(&device, KEY_INIT, 0);
+    assert(last_picture_written == TIMER_STOP_PIC);
+    stop_event_timer();
+    last_picture_written = TIMER_RUN_PIC;
+    timer_start_fails = true;
+    screen_handler_timer(&device, KEY_ENTER, 0);
+    assert(device.timer_deadline_us == 0 && last_picture_written == TIMER_STOP_PIC);
+
+    timer_start_fails = false;
+    screen_handler_timer(&device, KEY_ENTER, 0);
+    assert(device.timer_deadline_us > now_us && last_picture_written == TIMER_RUN_PIC);
+    screen_handler_timer(&device, KEY_PAUSA, 0);
+    assert(device.timer_deadline_us == 0 && last_picture_written == TIMER_STOP_PIC);
+}
+
+static void
 test_timer_capacity(void)
 {
     for (uint8_t command = 1; command <= 64; command++) {
@@ -790,15 +817,17 @@ test_rtc(unsigned int reply_on_attempt)
 static void
 test_weather_picture_snapshot(void)
 {
-    now_us += CACHED_SCREEN_DATA_MAX_AGE_US;
-    device.weather_data.updated_at_us = now_us - CACHED_SCREEN_DATA_MAX_AGE_US;
+    assert(DWIN_PANEL_CACHE_MAX_AGE_US == INT64_C(10800000000));
+    assert((event_bits & BIT_CON_STA_OK) == 0U);
+    now_us += DWIN_PANEL_CACHE_MAX_AGE_US;
+    device.weather_data.updated_at_us = now_us - DWIN_PANEL_CACHE_MAX_AGE_US;
     device.weather_data.weather_pic = WEAT_CLEAR_DAY_PIC;
     xSemaphoreTake(dwin_display_mutex, portMAX_DELAY);
-    assert(dwin_help_get_weather_picture(&device) == WEAT_CLEAR_DAY_PIC);
+    assert(dwin_help_get_panel_cache(&device).weather_picture == WEAT_CLEAR_DAY_PIC);
     now_us++;
-    assert(dwin_help_get_weather_picture(&device) == NO_WEATHER_PIC);
+    assert(dwin_help_get_panel_cache(&device).weather_picture == NO_WEATHER_PIC);
     device.weather_data.updated_at_us = now_us + 1;
-    assert(dwin_help_get_weather_picture(&device) == NO_WEATHER_PIC);
+    assert(dwin_help_get_panel_cache(&device).weather_picture == NO_WEATHER_PIC);
     xSemaphoreGive(dwin_display_mutex);
     assert(data_mutex_acquires == 3 && !data_mutex_locked);
 }
@@ -968,12 +997,120 @@ test_nvs_write_failure(void)
 
 #ifdef HOST_NETWORK_TESTS
 static void
+render_during_currency_download(void)
+{
+    assert(!data_mutex_locked && !mutex_locked);
+    drain_task(task_show);
+}
+
+static void
+test_currency_publication(void)
+{
+    event_bits = BIT_CON_STA_OK | BIT_IS_TIME;
+    fake_http_response =
+        "[{\"ccy\":\"USD\",\"buy\":\"41.20\",\"sale\":\"41.80\"},"
+        "{\"ccy\":\"EUR\",\"buy\":\"47.50\",\"sale\":\"48.00\"}]";
+    weather_client_get_currency(&device);
+    const currency_t initial = device.cur_value;
+    assert(initial.updated_at_us == now_us);
+    assert(initial.usd_bay == 41.20f && initial.eur_sale == 48.0f);
+    assert(initial.usd_state == NO_CHANGE && initial.eur_state == NO_CHANGE);
+    const unsigned int initial_acquires = data_mutex_acquires;
+
+    now_us += INT64_C(1000000);
+    fake_http_response = "[{\"ccy\":\"USD\",\"buy\":\"40.00\",\"sale\":\"42.00\"}]";
+    weather_client_get_currency(&device);
+    assert(device.cur_value.updated_at_us == initial.updated_at_us);
+    assert(device.cur_value.usd_sale == initial.usd_sale && device.cur_value.eur_bay == initial.eur_bay);
+    assert(data_mutex_acquires == initial_acquires);
+
+    fake_http_result = ESP_ERR_TIMEOUT;
+    weather_client_get_currency(&device);
+    assert(device.cur_value.updated_at_us == initial.updated_at_us);
+    assert(data_mutex_acquires == initial_acquires);
+
+    fake_http_result = ESP_OK;
+    fake_http_response =
+        "[{\"ccy\":\"USD\",\"buy\":\"41.30\",\"sale\":\"42.00\"},"
+        "{\"ccy\":\"EUR\",\"buy\":\"47.20\",\"sale\":\"47.80\"}]";
+    fake_http_status = 503;
+    weather_client_get_currency(&device);
+    assert(device.cur_value.updated_at_us == initial.updated_at_us);
+    assert(data_mutex_acquires == initial_acquires);
+
+    fake_http_status = 200;
+    const uint8_t payload = 7;
+    cur_screen_id = MAIN_SCREEN;
+    show_screen(UPDATE_DATA_COMPLETE, &payload, sizeof(payload));
+    fake_http_between_chunks = render_during_currency_download;
+    weather_client_get_currency(&device);
+    fake_http_between_chunks = NULL;
+
+    assert(renders == 1 && rendered_value == payload);
+    assert(rendered_rates.updated_at_us == initial.updated_at_us);
+    assert(rendered_rates.usd_sale == initial.usd_sale && rendered_rates.eur_sale == initial.eur_sale);
+    assert(device.cur_value.updated_at_us == now_us);
+    assert(device.cur_value.usd_bay == 41.30f && device.cur_value.eur_sale == 47.80f);
+    assert(device.cur_value.usd_state == GO_UP && device.cur_value.eur_state == GO_DOWN);
+    assert(data_mutex_acquires == initial_acquires + 2U && !data_mutex_locked && !mutex_locked);
+    assert(fake_http_cleanups == 5U);
+}
+
+static const char *
+paired_network_response(const char *url)
+{
+    if (strcmp(url, SIMPLE_PRIVAT_API) == 0) {
+        assert(device.weather_data.updated_at_us == now_us);
+        assert(device.cur_value.updated_at_us != now_us);
+        assert(!data_mutex_locked);
+        return "[{\"ccy\":\"USD\",\"buy\":\"41.10\",\"sale\":\"41.20\"},"
+               "{\"ccy\":\"EUR\",\"buy\":\"47.10\",\"sale\":\"47.20\"}]";
+    }
+    assert(strstr(url, "Kyiv") != NULL);
+    return "{\"list\":[{\"weather\":[{\"id\":800}],\"main\":{\"temp\":5}}]}";
+}
+
+static void
+test_weather_rates_queue(void)
+{
+    const uint8_t weather = GET_WEATHER;
+    const uint8_t rates = UPDATE_CURRENCY;
+    const uint8_t payload = 5;
+    memset(device.buf_api, 'x', SIZE_API);
+    strcpy(device.city_name, "Kyiv");
+    event_bits = BIT_CON_STA_OK;
+    cur_screen_id = MAIN_SCREEN;
+    for (size_t i = 0; i < QUEUE_CAPACITY; i++) {
+        show_screen(UPDATE_DATA_COMPLETE, &payload, sizeof(payload));
+    }
+    show_screen(UPDATE_DATA_COMPLETE, &payload, sizeof(payload));
+    assert(display.dropped == 1U);
+    fake_http_response_for_url = paired_network_response;
+    assert(xQueueSend(service_queue, &weather, 0) == pdTRUE);
+    assert(xQueueSend(service_queue, &rates, 0) == pdTRUE);
+    drain_task(task_service);
+    fake_http_response_for_url = NULL;
+    assert(device.weather_data.updated_at_us == now_us);
+    assert(device.cur_value.updated_at_us == now_us);
+    assert(fake_http_cleanups == 2U && service.count == 0U);
+    assert(direct.count == 2U && direct.items[0][0] == UPDATE_WEATHER_COMPLETE);
+    assert(direct.items[1][0] == UPDATE_DATA_COMPLETE);
+    drain_task(task_show);
+    assert(renders == QUEUE_CAPACITY && rendered_value == payload);
+    assert(rendered_rates.eur_sale == 47.20f && rendered_rates.usd_bay == 41.10f);
+    assert(!data_mutex_locked && !mutex_locked);
+}
+
+static void
 test_weather_reconnect(void)
 {
     memset(device.buf_api, 'x', SIZE_API);
     strcpy(device.city_name, "Kyiv");
     fake_http_response = "{\"list\":[{\"main\":{\"temp\":5}}]}";
     event_bits = BIT_WEATHER_OK;
+    const int64_t cached_at = now_us - INT64_C(60000000);
+    device.weather_data.updated_at_us = cached_at;
+    device.weather_data.weather_pic = WEAT_CLEAR_DAY_PIC;
     const uint8_t weather = GET_WEATHER;
     const uint8_t rtc = REQUEST_DWIN_RTC;
     assert(xQueueSend(service_queue, &weather, 0) == pdTRUE);
@@ -982,6 +1119,8 @@ test_weather_reconnect(void)
     drain_task(task_service);
     assert(event_bits & BIT_WEATHER_PENDING);
     assert(fake_http_cleanups == 0 && rtc_requests == 3);
+    assert(device.weather_data.updated_at_us == cached_at);
+    assert(dwin_help_get_panel_cache(&device).weather_picture == WEAT_CLEAR_DAY_PIC);
     assert(direct.count == 3 && direct.items[0][0] == RECONNECT_STA);
     assert(direct.items[1][0] == UPDATE_WEATHER_COMPLETE && direct.items[2][0] == UPDATE_WEATHER_COMPLETE);
 
@@ -993,10 +1132,19 @@ test_weather_reconnect(void)
     direct.count = 0;
 
     event_bits &= ~BIT_DENIED_STA;
+    fake_http_result = ESP_ERR_TIMEOUT;
+    now_us = cached_at + DWIN_PANEL_CACHE_MAX_AGE_US + 1;
     assert(xQueueSend(service_queue, &weather, 0) == pdTRUE);
     drain_task(task_service);
-    assert(fake_http_cleanups == 1 && !(event_bits & BIT_WEATHER_PENDING));
-    assert(device.weather_data.outdoor == 5);
+    assert(device.weather_data.updated_at_us == cached_at);
+    assert(dwin_help_get_panel_cache(&device).weather_picture == NO_WEATHER_PIC);
+    fake_http_result = ESP_OK;
+    fake_http_response = "{\"list\":[{\"weather\":[{\"id\":800}],\"main\":{\"temp\":5}}]}";
+    assert(xQueueSend(service_queue, &weather, 0) == pdTRUE);
+    drain_task(task_service);
+    assert(fake_http_cleanups == 2 && !(event_bits & BIT_WEATHER_PENDING));
+    assert(device.weather_data.outdoor == 5 && device.weather_data.updated_at_us == now_us);
+    assert(dwin_help_get_panel_cache(&device).weather_picture != NO_WEATHER_PIC);
 }
 
 static void
@@ -1011,20 +1159,18 @@ test_weather_numeric_types(void)
     device.weather_data.sunset_hour = 18;
     fake_http_response =
         "{\"city\":{\"sunrise\":9223372036854775808,\"sunset\":123.5},\"list\":["
-        "{\"weather\":[{\"id\":800.5}],\"main\":{\"temp\":1e300,\"feels_like\":-1e300,\"humidity\":42.5},"
+        "{\"weather\":[{\"id\":800.5}],\"main\":{\"temp\":9,\"feels_like\":-1e300},"
         "\"pop\":1.01,\"wind\":{\"speed\":1e300}},"
-        "{\"main\":{\"humidity\":100},\"pop\":1.0},"
-        "{\"main\":{\"humidity\":-1},\"pop\":-0.01}]}";
+        "{\"pop\":1.0},"
+        "{\"pop\":-0.01}]}";
     const uint8_t key = GET_WEATHER;
     assert(xQueueSend(service_queue, &key, 0) == pdTRUE);
     drain_task(task_service);
     assert(fake_http_cleanups == 1);
     assert(device.weather_data.outdoor == 9.0f && device.weather_data.weather_pic == WEAT_CLEAR_DAY_PIC);
     assert(device.weather_data.sunrise_hour == 7 && device.weather_data.sunset_hour == 18);
-    assert(device.weather_data.temp[0] == 0.0f && device.weather_data.feels_like[0] == 0.0f);
+    assert(device.weather_data.temp[0] == 9.0f && device.weather_data.feels_like_mask == 0U);
     assert(device.weather_data.wind_speed[0] == 0.0f);
-    assert(device.weather_data.humidity[0] == 0 && device.weather_data.humidity[1] == 100 &&
-           device.weather_data.humidity[2] == 0);
     assert(device.weather_data.pop[0] == 0 && device.weather_data.pop[1] == 100 &&
            device.weather_data.pop[2] == 0);
 }
@@ -1039,16 +1185,25 @@ test_weather(const char *scenario)
     device.weather_data.updated_at_us = updated_at;
     device.weather_data.outdoor       = 8;
     device.weather_data.temp[0]       = 8;
-    device.weather_data.first_slot_hour         = 9;
     if (strcmp(scenario, "weather_success") == 0) {
         fake_http_response =
-            "{\"list\":[{\"dt\":1795978800,\"first_slot_hourt\":\"2026-11-29 19:00:00\",\"weather\":[{\"id\":800,\"description\":\"clear\"}],"
-            "\"sys\":{\"pod\":\"n\"},\"main\":{\"temp\":-3.5,\"feels_like\":-6,\"humidity\":42},"
-            "\"pop\":0.25,\"wind\":{\"speed\":4.5}}]}";
+            "{\"list\":[{\"dt\":1795978800,\"weather\":[{\"id\":800,\"description\":\"clear\"}],"
+            "\"sys\":{\"pod\":\"n\"},\"main\":{\"temp\":-3.5,\"feels_like\":-6},"
+            "\"pop\":0.25,\"wind\":{\"speed\":4.5}},"
+            "{\"main\":{\"temp\":-2,\"feels_like\":0}},"
+            "{\"main\":{\"temp\":-1}},"
+            "{\"main\":{\"temp\":1,\"feels_like\":-1}},"
+            "{\"main\":{\"temp\":2,\"feels_like\":1}},"
+            "{\"main\":{\"temp\":3,\"feels_like\":2}},"
+            "{\"main\":{\"temp\":4,\"feels_like\":3}}]}";
     } else if (strcmp(scenario, "weather_incomplete") == 0) {
         fake_http_response = "{\"message\":\"forecast missing\"}";
+    } else if (strcmp(scenario, "weather_bad_json") == 0) {
+        fake_http_response = "{";
+    } else if (strcmp(scenario, "weather_invalid_first") == 0) {
+        fake_http_response = "{\"list\":[{\"main\":{\"temp\":1e300}},{\"main\":{\"temp\":8}}]}";
     } else if (strcmp(scenario, "weather_short_timestamp") == 0) {
-        fake_http_response = "{\"list\":[{\"first_slot_hourt\":\"x\",\"main\":{\"temp\":5}}]}";
+        fake_http_response = "{\"list\":[{\"dt\":\"x\",\"main\":{\"temp\":5}}]}";
     } else {
         assert(strcmp(scenario, "weather_timeout") == 0);
         fake_http_result = ESP_ERR_TIMEOUT;
@@ -1064,17 +1219,23 @@ test_weather(const char *scenario)
         assert(device.weather_data.updated_at_us == now_us);
         assert(device.weather_data.weather_pic == WEAT_CLEAR_NIGHT_PIC);
         assert(device.weather_data.first_slot_epoch == INT64_C(1795978800));
-        assert(strcmp(device.weather_data.description, "clear") == 0 && device.weather_data.first_slot_hour == 19);
+        assert(strcmp(device.weather_data.description, "clear") == 0);
         assert(device.weather_data.outdoor == -3.5f && device.weather_data.temp[0] == -3.5f);
-        assert(device.weather_data.humidity[0] == 42 && device.weather_data.pop[0] == 25);
+        assert(device.weather_data.forecast_count == 6U);
+        assert(device.weather_data.feels_like_mask == 0x3BU);
+        assert(device.weather_data.feels_like[1] == 0 && device.weather_data.feels_like[5] == 2);
+        assert(device.weather_data.pop[0] == 25);
         assert(device.weather_data.wind_speed[0] == 4.5f && device.weather_data.feels_like[0] == -6.0f);
-        assert(device.weather_data.temp[1] == 0);
+        assert(device.weather_data.temp[1] == -2 && device.weather_data.temp[5] == 3);
         assert(timestamp_is_fresh(device.weather_data.updated_at_us, now_us, 1000));
     } else if (strcmp(scenario, "weather_short_timestamp") == 0) {
         assert(event_bits & BIT_WEATHER_OK);
         assert(device.weather_data.updated_at_us == now_us);
-        assert(device.weather_data.outdoor == 5 && device.weather_data.first_slot_hour == 9);
+        assert(device.weather_data.forecast_count == 1U && device.weather_data.feels_like_mask == 0U);
+        assert(device.weather_data.outdoor == 5 && device.weather_data.first_slot_epoch == 0);
     } else {
+        const bool malformed = strcmp(scenario, "weather_bad_json") == 0;
+        assert(((event_bits & BIT_RESPONSE_400_SERVER) != 0U) == malformed);
         assert(!(event_bits & BIT_WEATHER_OK));
         assert(device.weather_data.updated_at_us == updated_at && device.weather_data.outdoor == 8);
         assert(device.weather_data.temp[0] == 8);
@@ -1103,6 +1264,8 @@ main(int argc, char **argv)
         test_registration();
     } else if (strcmp(scenario, "timer_parallel_registration") == 0) {
         test_timer_parallel_registration();
+    } else if (strcmp(scenario, "timer_picture_rollback") == 0) {
+        test_timer_picture_rollback();
     } else if (strcmp(scenario, "timer_registration_rollback") == 0) {
         test_timer_registration_rollback();
     } else if (strcmp(scenario, "timer_capacity") == 0) {
@@ -1140,6 +1303,10 @@ main(int argc, char **argv)
 #ifdef HOST_NETWORK_TESTS
     } else if (strcmp(scenario, "weather_numeric_types") == 0) {
         test_weather_numeric_types();
+    } else if (strcmp(scenario, "weather_rates_queue") == 0) {
+        test_weather_rates_queue();
+    } else if (strcmp(scenario, "currency_publication") == 0) {
+        test_currency_publication();
     } else if (strcmp(scenario, "weather_reconnect") == 0) {
         test_weather_reconnect();
     } else if (strncmp(scenario, "weather_", 8) == 0) {

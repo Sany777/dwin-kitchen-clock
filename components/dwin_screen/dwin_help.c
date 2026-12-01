@@ -54,33 +54,47 @@ bool notification_alarm(const dwin_data_t *main_data,
 }
 
 
-void show_screen(int32_t key, const void *data_send, const size_t size_data)
-{                                     
-    show_queue_data_t to_send = {        
-        .command = key,  
-        .screen_id = cur_screen_id,
-        .view_generation = cur_view_generation,
+void show_screen_for(uint8_t screen, int32_t key, const void *data_send, size_t size_data)
+{
+    const uint32_t generation = cur_view_generation;
+    if (screen != cur_screen_id) {
+        return;
+    }
+    show_queue_data_t to_send = {
+        .command = key,
+        .screen_id = screen,
+        .view_generation = generation,
         .queued_at_us = esp_timer_get_time(),
-    };      
-    if(size_data && data_send && size_data <= sizeof(to_send.data)){
+    };
+    if (size_data != 0U && data_send != NULL && size_data <= sizeof(to_send.data)) {
         memcpy(to_send.data, data_send, size_data);
-    }                              
+    }
     if (xQueueSend(show_queue, &to_send, 0) != pdTRUE) {
         ESP_LOGW("DWIN", "Display queue full; dropped command %ld for screen %u",
-                 (long)key, to_send.screen_id);
+                 (long)key, screen);
     }
 }
 
-uint8_t dwin_help_get_weather_picture(const dwin_data_t *main_data)
+void show_screen(int32_t key, const void *data_send, size_t size_data)
+{
+    show_screen_for(cur_screen_id, key, data_send, size_data);
+}
+
+dwin_panel_cache_t dwin_help_get_panel_cache(const dwin_data_t *main_data)
 {
     xSemaphoreTake(dwin_data_mutex, portMAX_DELAY);
-    const int64_t updated_at = main_data->weather_data.updated_at_us;
+    const int64_t weather_updated_at = main_data->weather_data.updated_at_us;
+    const int64_t rates_updated_at = main_data->cur_value.updated_at_us;
     const uint8_t picture = main_data->weather_data.weather_pic;
     xSemaphoreGive(dwin_data_mutex);
 
-    return timestamp_is_fresh(updated_at, esp_timer_get_time(),
-                              CACHED_SCREEN_DATA_MAX_AGE_US)
-               ? picture : NO_WEATHER_PIC;
+    const int64_t now_us = esp_timer_get_time();
+    const bool weather_visible = dwin_panel_sample_is_current(weather_updated_at, now_us);
+    return (dwin_panel_cache_t){
+        .weather_picture = weather_visible ? picture : NO_WEATHER_PIC,
+        .weather_visible = weather_visible,
+        .rates_visible = dwin_panel_sample_is_current(rates_updated_at, now_us),
+    };
 }
 
 void wifi_dwin_set_timezone(int offset)

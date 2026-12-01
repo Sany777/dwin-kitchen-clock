@@ -1,14 +1,8 @@
 #include "dwin_services.h"
-#include "parser.h"
+#include "dwin_service_payload.h"
 #include "dwin_help.h"
 #include "dwin_timer.h"
-#include "math_utils.h"
-#include "string_utils.h"
 #include "esp_timer.h"
-#include "cJSON.h"
-#include <float.h>
-#include <math.h>
-#include <stdlib.h>
 #include <sys/param.h>
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
@@ -44,16 +38,6 @@ dwin_services_weather_retry_delay_sec(void)
     return backoff_sec[idx];
 }
 
-static bool get_currency_rate(const cJSON *item, const char *key, float *value)
-{
-    const cJSON *rate = cJSON_GetObjectItemCaseSensitive(item, key);
-    if (!cJSON_IsString(rate) || rate->valuestring == NULL ||
-        !parse_float_string(rate->valuestring, value)) {
-        return false;
-    }
-    return *value > 0.0f;
-}
-
 static esp_err_t
 http_event_handler(esp_http_client_event_t *evt)
 {
@@ -81,131 +65,6 @@ http_event_handler(esp_http_client_event_t *evt)
     return ESP_OK;
 }
 
-static bool json_number_in_range(const cJSON *value, double minimum, double maximum)
-{
-    return cJSON_IsNumber(value) && isfinite(value->valuedouble) &&
-           value->valuedouble >= minimum && value->valuedouble <= maximum;
-}
-
-static bool json_read_float(const cJSON *object, const char *key, float *output)
-{
-    const cJSON *value = cJSON_GetObjectItemCaseSensitive(object, key);
-    if (!json_number_in_range(value, -(double)FLT_MAX, (double)FLT_MAX)) {
-        return false;
-    }
-    *output = (float)value->valuedouble;
-    return true;
-}
-
-static void parse_sun_time(const cJSON *value, uint8_t *hour, uint8_t *minute)
-{
-    _Static_assert(sizeof(time_t) >= sizeof(int64_t), "Forecast requires 64-bit time_t");
-    if (!cJSON_IsNumber(value) || !(value->valuedouble >= 0.0 && value->valuedouble < 0x1p63)) {
-        return;
-    }
-    const int64_t seconds = (int64_t)value->valuedouble;
-    const time_t timestamp = (time_t)seconds;
-    struct tm time_info;
-    if ((double)seconds == value->valuedouble && localtime_r(&timestamp, &time_info) != NULL) {
-        *hour = (uint8_t)time_info.tm_hour;
-        *minute = (uint8_t)time_info.tm_min;
-    }
-}
-
-static void parse_forecast_hour(const cJSON *item, weather_data_t *forecast)
-{
-    const cJSON *date = cJSON_GetObjectItemCaseSensitive(item, "first_slot_hourt");
-    if (cJSON_IsString(date) && date->valuestring != NULL &&
-        strlen(date->valuestring) >= SHIFT_DT_TX + 2U) {
-        const char tens = date->valuestring[SHIFT_DT_TX];
-        const char units = date->valuestring[SHIFT_DT_TX + 1U];
-        if (tens >= '0' && tens <= '9' && units >= '0' && units <= '9') {
-            const int hour = (tens - '0') * 10 + (units - '0');
-            if (hour < 24) {
-                forecast->first_slot_hour = (uint8_t)hour;
-            }
-        }
-    }
-}
-
-static void parse_current_weather(const cJSON *item, weather_data_t *forecast)
-{
-    parse_forecast_hour(item, forecast);
-    const cJSON *conditions = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(item, "weather"), 0);
-    const cJSON *weather_id = cJSON_GetObjectItemCaseSensitive(conditions, "id");
-    const cJSON *description = cJSON_GetObjectItemCaseSensitive(conditions, "description");
-    const cJSON *system = cJSON_GetObjectItemCaseSensitive(item, "sys");
-    const cJSON *period = cJSON_GetObjectItemCaseSensitive(system, "pod");
-    const bool is_night = cJSON_IsString(period) && period->valuestring != NULL && period->valuestring[0] == 'n';
-
-    if (json_number_in_range(weather_id, 0.0, (double)UINT16_MAX)) {
-        const uint16_t id = (uint16_t)weather_id->valuedouble;
-        if ((double)id == weather_id->valuedouble) {
-            forecast->weather_pic = (uint8_t)get_pic(id, is_night);
-        }
-    }
-    if (cJSON_IsString(description) && description->valuestring != NULL) {
-        (void)copy_bounded_string(forecast->description, sizeof(forecast->description),
-                                  description->valuestring, strlen(description->valuestring) + 1U);
-    }
-    const cJSON *measurements = cJSON_GetObjectItemCaseSensitive(item, "main");
-    (void)json_read_float(measurements, "temp", &forecast->outdoor);
-}
-
-static void parse_forecast_entry(const cJSON *item, weather_data_t *forecast, size_t index)
-{
-    const cJSON *measurements = cJSON_GetObjectItemCaseSensitive(item, "main");
-    const cJSON *probability = cJSON_GetObjectItemCaseSensitive(item, "pop");
-    const cJSON *humidity = cJSON_GetObjectItemCaseSensitive(measurements, "humidity");
-    const cJSON *wind = cJSON_GetObjectItemCaseSensitive(item, "wind");
-    if (json_number_in_range(probability, 0.0, 1.0)) {
-        forecast->pop[index] = (uint8_t)(probability->valuedouble * 100.0);
-    }
-    if (json_number_in_range(humidity, 0.0, 100.0)) {
-        const uint8_t percent = (uint8_t)humidity->valuedouble;
-        if ((double)percent == humidity->valuedouble) {
-            forecast->humidity[index] = percent;
-        }
-    }
-    (void)json_read_float(measurements, "temp", &forecast->temp[index]);
-    (void)json_read_float(measurements, "feels_like", &forecast->feels_like[index]);
-    (void)json_read_float(wind, "speed", &forecast->wind_speed[index]);
-}
-
-static bool parse_weather_forecast(const cJSON *json, weather_data_t *forecast)
-{
-    const cJSON *list = cJSON_GetObjectItemCaseSensitive(json, "list");
-    const cJSON *first_entry = cJSON_GetArrayItem(list, 0);
-    if (!cJSON_IsArray(list) || !cJSON_IsObject(first_entry)) {
-        return false;
-    }
-    const cJSON *city = cJSON_GetObjectItemCaseSensitive(json, "city");
-    parse_sun_time(cJSON_GetObjectItemCaseSensitive(city, "sunrise"), &forecast->sunrise_hour, &forecast->sunrise_min);
-    parse_sun_time(cJSON_GetObjectItemCaseSensitive(city, "sunset"), &forecast->sunset_hour, &forecast->sunset_min);
-    parse_current_weather(first_entry, forecast);
-    const cJSON *slot = cJSON_GetObjectItemCaseSensitive(first_entry, "dt");
-    forecast->first_slot_epoch = 0;
-    if (json_number_in_range(slot, 1.0, (double)UINT32_MAX)) {
-        const uint32_t seconds = (uint32_t)slot->valuedouble;
-        if ((double)seconds == slot->valuedouble) {
-            forecast->first_slot_epoch = (int64_t)seconds;
-        }
-    }
-
-    memset(forecast->pop, 0, sizeof(forecast->pop));
-    memset(forecast->humidity, 0, sizeof(forecast->humidity));
-    memset(forecast->temp, 0, sizeof(forecast->temp));
-    memset(forecast->feels_like, 0, sizeof(forecast->feels_like));
-    memset(forecast->wind_speed, 0, sizeof(forecast->wind_speed));
-
-    const cJSON *entry = first_entry;
-    for (size_t i = 0U; i < NUMBER_DATA_WEATHER && entry != NULL; i++) {
-        parse_forecast_entry(entry, forecast, i);
-        entry = entry->next;
-    }
-    return true;
-}
-
 static void record_weather_failure(void)
 {
     if (weather_fail_streak < UINT8_MAX) {
@@ -213,248 +72,275 @@ static void record_weather_failure(void)
     }
 }
 
-void
-weather_client_get_weather(dwin_data_t *main_data, uint8_t key)
+typedef enum {
+    HTTP_JSON_OK,
+    HTTP_JSON_NO_CLIENT,
+    HTTP_JSON_TRANSFER_FAILED,
+    HTTP_JSON_STATUS_FAILED,
+    HTTP_JSON_EMPTY,
+    HTTP_JSON_MALFORMED,
+} http_json_status_t;
+
+typedef struct {
+    http_json_status_t status;
+    cJSON *body;
+    esp_err_t transfer_error;
+    int http_status;
+} http_json_response_t;
+
+static http_json_response_t read_http_json(const char *url)
 {
-    (void)key;
-    const EventBits_t station_bits = xEventGroupGetBits(dwin_event_group);
-    xEventGroupClearBits(dwin_event_group, BIT_RESPONSE_400_SERVER);
-    if (station_bits & BIT_DENIED_STA) {
-        ESP_LOGW("Weather", "Skipping request: station mode is disabled");
-        goto st_1;
+    local_response_buffer[0] = '\0';
+    http_response_buf_t buffer = {.buf = local_response_buffer, .cap = sizeof(local_response_buffer)};
+    const esp_http_client_config_t config = {
+        .url = url,
+        .event_handler = http_event_handler,
+        .user_data = &buffer,
+        .method = HTTP_METHOD_GET,
+        .timeout_ms = HTTP_REQUEST_TIMEOUT_MS,
+        .buffer_size = CLIENT_BUF_LEN,
+        .auth_type = HTTP_AUTH_TYPE_NONE,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (client == NULL) {
+        return (http_json_response_t){.status = HTTP_JSON_NO_CLIENT};
     }
-    if (strnlen(api_KEY, SIZE_BUF) != SIZE_API) {
+
+    http_json_response_t response = {0};
+    response.transfer_error = esp_http_client_perform(client);
+    if (response.transfer_error != ESP_OK) {
+        response.status = HTTP_JSON_TRANSFER_FAILED;
+    } else {
+        response.http_status = esp_http_client_get_status_code(client);
+        if (response.http_status != 200) {
+            response.status = HTTP_JSON_STATUS_FAILED;
+        } else if (buffer.len == 0U) {
+            response.status = HTTP_JSON_EMPTY;
+        } else {
+            response.body = cJSON_Parse(buffer.buf);
+            response.status = response.body != NULL ? HTTP_JSON_OK : HTTP_JSON_MALFORMED;
+        }
+    }
+    esp_http_client_cleanup(client);
+    return response;
+}
+
+static bool weather_request_allowed(const dwin_data_t *data)
+{
+    const EventBits_t bits = xEventGroupGetBits(dwin_event_group);
+    if ((bits & BIT_DENIED_STA) != 0U) {
+        ESP_LOGW("Weather", "Skipping request: station mode is disabled");
+        return false;
+    }
+    if (strnlen(data->buf_api, sizeof(data->buf_api)) != SIZE_API) {
         ESP_LOGW("Weather", "API key is missing or has an invalid length");
-        if (!(station_bits & BIT_WRONG_API_KEY)) {
+        if ((bits & BIT_WRONG_API_KEY) == 0U) {
             xEventGroupSetBits(dwin_event_group, BIT_WRONG_API_KEY);
         }
-        goto st_1;
-    } else if (station_bits & BIT_WRONG_API_KEY) {
+        return false;
+    }
+    if ((bits & BIT_WRONG_API_KEY) != 0U) {
         xEventGroupClearBits(dwin_event_group, BIT_WRONG_API_KEY);
     }
-    if (strnlen(name_CITY, SIZE_BUF) == 0) {
+    if (data->city_name[0] == '\0') {
         ESP_LOGW("Weather", "City is not configured");
-        goto st_1;
+        return false;
     }
-    if (!(station_bits & BIT_CON_STA_OK)) {
-        const EventBits_t state = xEventGroupSetBits(dwin_event_group, BIT_WEATHER_PENDING);
-        if (!(state & BIT_CON_STA_OK)) {
-            const int64_t now = esp_timer_get_time();
-            if (now >= next_station_attempt_us) {
-                next_station_attempt_us = now + INT64_C(30000000);
+    return true;
+}
+
+static bool weather_station_ready(void)
+{
+    if ((xEventGroupGetBits(dwin_event_group) & BIT_CON_STA_OK) == 0U) {
+        const EventBits_t bits = xEventGroupSetBits(dwin_event_group, BIT_WEATHER_PENDING);
+        if ((bits & BIT_CON_STA_OK) == 0U) {
+            const int64_t now_us = esp_timer_get_time();
+            if (now_us >= next_station_attempt_us) {
+                next_station_attempt_us = now_us + INT64_C(30000000);
                 dwin_timer_set_new_command(RECONNECT_STA);
             }
-            goto st_1;
+            return false;
         }
     }
     xEventGroupClearBits(dwin_event_group, BIT_WEATHER_PENDING);
     next_station_attempt_us = 0;
-    memset(url_buf, 0, SIZE_URL_BUF);
-    memset(local_response_buffer, 0, CLIENT_BUF_LEN);
-    http_response_buf_t resp = {
-        .buf = local_response_buffer,
-        .len = 0,
-        .cap = CLIENT_BUF_LEN,
-    };
-    snprintf(url_buf, SIZE_URL_BUF, "%s%s%s%s", FIRST_URL, name_CITY, SECOND_URL, api_KEY);
-    esp_http_client_config_t config = {.url           = url_buf,
-                                       .event_handler = http_event_handler,
-                                       .user_data     = &resp,
-                                       .method        = HTTP_METHOD_GET,
-                                       .timeout_ms    = HTTP_REQUEST_TIMEOUT_MS,
-                                       .buffer_size   = CLIENT_BUF_LEN,
-                                       .auth_type     = HTTP_AUTH_TYPE_NONE,
-                                       .crt_bundle_attach = esp_crt_bundle_attach};
-    esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (client == NULL) {
-        ESP_LOGE("Weather", "Could not create HTTP client");
-        record_weather_failure();
-        goto st_1;
-    }
-    esp_err_t request_result = esp_http_client_perform(client);
-    if (request_result != ESP_OK) {
-        ESP_LOGW("Weather", "Request failed: %s", esp_err_to_name(request_result));
-        record_weather_failure();
-        goto st_3;
-    }
-    const int status_code = esp_http_client_get_status_code(client);
-    if (status_code != 200) {
-        ESP_LOGW("Weather", "Server returned HTTP %d", status_code);
-        record_weather_failure();
-        goto st_3;
-    }
-    if (resp.len == 0) {
-        ESP_LOGW("Weather", "Server returned an empty response");
-        record_weather_failure();
-        goto st_3;
-    }
-    cJSON *json = cJSON_Parse(local_response_buffer);
-    if (json == NULL) {
-        ESP_LOGW("Weather", "Could not parse server response as JSON");
-        xEventGroupSetBits(dwin_event_group, BIT_RESPONSE_400_SERVER);
-        goto st_3;
-    }
+    return true;
+}
 
+static void parse_and_publish_weather(dwin_data_t *data, const cJSON *body)
+{
     if (dwin_data_mutex != NULL) {
         xSemaphoreTake(dwin_data_mutex, portMAX_DELAY);
     }
-    weather_data_t forecast = main_data->weather_data;
+    weather_data_t forecast = data->weather_data;
     if (dwin_data_mutex != NULL) {
         xSemaphoreGive(dwin_data_mutex);
     }
-    if (parse_weather_forecast(json, &forecast)) {
-        forecast.updated_at_us = esp_timer_get_time();
-        if (dwin_data_mutex != NULL) {
-            xSemaphoreTake(dwin_data_mutex, portMAX_DELAY);
-        }
-        main_data->weather_data = forecast;
-        if (dwin_data_mutex != NULL) {
-            xSemaphoreGive(dwin_data_mutex);
-        }
-        weather_fail_streak = 0;
-        xEventGroupSetBits(dwin_event_group, BIT_WEATHER_OK);
-    } else {
+    if (!dwin_parse_weather_forecast(body, &forecast)) {
         record_weather_failure();
         ESP_LOGW("Weather", "Response did not contain forecast data");
+        return;
     }
-    cJSON_Delete(json);
+    forecast.updated_at_us = esp_timer_get_time();
+    if (dwin_data_mutex != NULL) {
+        xSemaphoreTake(dwin_data_mutex, portMAX_DELAY);
+    }
+    data->weather_data = forecast;
+    if (dwin_data_mutex != NULL) {
+        xSemaphoreGive(dwin_data_mutex);
+    }
+    weather_fail_streak = 0;
+    xEventGroupSetBits(dwin_event_group, BIT_WEATHER_OK);
+}
 
-st_3:
-    esp_http_client_cleanup(client);
-st_1:
+static void handle_weather_response(dwin_data_t *data, http_json_response_t response)
+{
+    switch (response.status) {
+    case HTTP_JSON_OK:
+        parse_and_publish_weather(data, response.body);
+        cJSON_Delete(response.body);
+        return;
+    case HTTP_JSON_MALFORMED:
+        ESP_LOGW("Weather", "Could not parse server response as JSON");
+        xEventGroupSetBits(dwin_event_group, BIT_RESPONSE_400_SERVER);
+        return;
+    case HTTP_JSON_NO_CLIENT:
+        ESP_LOGE("Weather", "Could not create HTTP client");
+        break;
+    case HTTP_JSON_TRANSFER_FAILED:
+        ESP_LOGW("Weather", "Request failed: %s", esp_err_to_name(response.transfer_error));
+        break;
+    case HTTP_JSON_STATUS_FAILED:
+        ESP_LOGW("Weather", "Server returned HTTP %d", response.http_status);
+        break;
+    case HTTP_JSON_EMPTY:
+        ESP_LOGW("Weather", "Server returned an empty response");
+        break;
+    }
+    record_weather_failure();
+}
+
+void weather_client_get_weather(dwin_data_t *data, uint8_t key)
+{
+    (void)key;
+    xEventGroupClearBits(dwin_event_group, BIT_RESPONSE_400_SERVER);
+    if (weather_request_allowed(data) && weather_station_ready()) {
+        snprintf(url_buf, sizeof(url_buf), "%s%s%s%s", FIRST_URL, data->city_name, SECOND_URL, data->buf_api);
+        handle_weather_response(data, read_http_json(url_buf));
+    }
     dwin_timer_set_new_command(UPDATE_WEATHER_COMPLETE);
 }
 
-static void
-set_currency_state(dwin_data_t *main_data, float newUsd, float newEur)
+static void load_currency_baseline(void)
+{
+    if (currency_day_baseline_loaded) {
+        return;
+    }
+    currency_day_baseline_loaded = true;
+    nvs_handle_t handle;
+    if (nvs_open("nvs", NVS_READONLY, &handle) == ESP_OK) {
+        size_t size = sizeof(currency_day_baseline);
+        if (nvs_get_blob(handle, "fxday", &currency_day_baseline, &size) != ESP_OK ||
+            size != sizeof(currency_day_baseline)) {
+            memset(&currency_day_baseline, 0, sizeof(currency_day_baseline));
+        }
+        nvs_close(handle);
+    }
+}
+
+static void save_currency_baseline(currency_day_baseline_t baseline)
+{
+    currency_day_baseline = baseline;
+    nvs_handle_t handle;
+    if (nvs_open("nvs", NVS_READWRITE, &handle) == ESP_OK) {
+        if (nvs_set_blob(handle, "fxday", &currency_day_baseline, sizeof(currency_day_baseline)) == ESP_OK) {
+            nvs_commit(handle);
+        }
+        nvs_close(handle);
+    }
+}
+
+static currency_state_t currency_trend(float sale, float opening)
+{
+    if (sale > opening) {
+        return GO_UP;
+    }
+    return sale < opening ? GO_DOWN : NO_CHANGE;
+}
+
+static const char *currency_trend_label(currency_state_t trend)
+{
+    if (trend == GO_UP) {
+        return "up";
+    }
+    return trend == GO_DOWN ? "down" : "same";
+}
+
+static void set_currency_state(currency_t *rates)
 {
     const EventBits_t bits = xEventGroupGetBits(dwin_event_group);
     struct tm local_time;
     wifi_dwin_get_time_tm(&local_time);
-    if (!(bits & BIT_IS_TIME) || local_time.tm_year < 120) {
-        usd_State = NO_CHANGE;
-        eur_State = NO_CHANGE;
+    if ((bits & BIT_IS_TIME) == 0U || local_time.tm_year < 120) {
+        rates->usd_state = NO_CHANGE;
+        rates->eur_state = NO_CHANGE;
         ESP_LOGI("Currency", "Valid local time unavailable; trend pending");
         return;
     }
 
     const int32_t day_key = (local_time.tm_year + 1900) * 1000 + local_time.tm_yday;
-    if (!currency_day_baseline_loaded) {
-        currency_day_baseline_loaded = true;
-        nvs_handle_t handle;
-        if (nvs_open("nvs", NVS_READONLY, &handle) == ESP_OK) {
-            size_t size = sizeof(currency_day_baseline);
-            if (nvs_get_blob(handle, "fxday", &currency_day_baseline, &size) != ESP_OK ||
-                size != sizeof(currency_day_baseline)) {
-                memset(&currency_day_baseline, 0, sizeof(currency_day_baseline));
-            }
-            nvs_close(handle);
-        }
-    }
-
+    load_currency_baseline();
     if (currency_day_baseline.day_key != day_key ||
-        currency_day_baseline.usd_open <= 0.0f ||
-        currency_day_baseline.eur_open <= 0.0f) {
-        currency_day_baseline = (currency_day_baseline_t){
+        currency_day_baseline.usd_open <= 0.0f || currency_day_baseline.eur_open <= 0.0f) {
+        save_currency_baseline((currency_day_baseline_t){
             .day_key = day_key,
-            .usd_open = newUsd,
-            .eur_open = newEur,
-        };
-        nvs_handle_t handle;
-        if (nvs_open("nvs", NVS_READWRITE, &handle) == ESP_OK) {
-            if (nvs_set_blob(handle, "fxday", &currency_day_baseline,
-                             sizeof(currency_day_baseline)) == ESP_OK) {
-                nvs_commit(handle);
-            }
-            nvs_close(handle);
-        }
-        usd_State = NO_CHANGE;
-        eur_State = NO_CHANGE;
-        ESP_LOGI("Currency", "Daily baseline set: USD %.4f EUR %.4f",
-                 newUsd, newEur);
+            .usd_open = rates->usd_sale,
+            .eur_open = rates->eur_sale,
+        });
+        rates->usd_state = NO_CHANGE;
+        rates->eur_state = NO_CHANGE;
+        ESP_LOGI("Currency", "Daily baseline set: USD %.4f EUR %.4f", rates->usd_sale, rates->eur_sale);
         return;
     }
 
-    usd_State = newUsd > currency_day_baseline.usd_open ? GO_UP :
-                newUsd < currency_day_baseline.usd_open ? GO_DOWN : NO_CHANGE;
-    eur_State = newEur > currency_day_baseline.eur_open ? GO_UP :
-                newEur < currency_day_baseline.eur_open ? GO_DOWN : NO_CHANGE;
+    rates->usd_state = currency_trend(rates->usd_sale, currency_day_baseline.usd_open);
+    rates->eur_state = currency_trend(rates->eur_sale, currency_day_baseline.eur_open);
     ESP_LOGI("Currency", "USD %.4f/%s EUR %.4f/%s (daily open %.4f/%.4f)",
-             newUsd, usd_State == GO_UP ? "up" : usd_State == GO_DOWN ? "down" : "same",
-             newEur, eur_State == GO_UP ? "up" : eur_State == GO_DOWN ? "down" : "same",
+             rates->usd_sale, currency_trend_label(rates->usd_state),
+             rates->eur_sale, currency_trend_label(rates->eur_state),
              currency_day_baseline.usd_open, currency_day_baseline.eur_open);
 }
 
-void
-weather_client_get_currency(dwin_data_t *main_data)
+static void publish_currency_rates(dwin_data_t *data, currency_t *rates)
 {
-    EventBits_t xEventGroup = xEventGroupGetBits(dwin_event_group);
+    set_currency_state(rates);
+    if (dwin_data_mutex != NULL) {
+        xSemaphoreTake(dwin_data_mutex, portMAX_DELAY);
+    }
+    rates->updated_at_us = esp_timer_get_time();
+    data->cur_value = *rates;
+    if (dwin_data_mutex != NULL) {
+        xSemaphoreGive(dwin_data_mutex);
+    }
+    dwin_timer_set_periodic_event(UPDATE_CURRENCY, 60 * 60, RELOAD_COUNT);
+}
 
-    DWIN_IF_FALSE_GOTO(xEventGroup & BIT_CON_STA_OK, _end);
-    memset(local_response_buffer, 0, CLIENT_BUF_LEN);
-    http_response_buf_t resp = {
-        .buf = local_response_buffer,
-        .len = 0,
-        .cap = CLIENT_BUF_LEN,
-    };
-    esp_http_client_config_t config = {.url           = SIMPLE_PRIVAT_API,
-                                       .event_handler = http_event_handler,
-                                       .user_data     = &resp,
-                                       .method        = HTTP_METHOD_GET,
-                                       .timeout_ms    = HTTP_REQUEST_TIMEOUT_MS,
-                                       .buffer_size   = CLIENT_BUF_LEN,
-                                       .auth_type     = HTTP_AUTH_TYPE_NONE,
-                                       .crt_bundle_attach = esp_crt_bundle_attach};
-
-    esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (client == NULL) {
+void weather_client_get_currency(dwin_data_t *data)
+{
+    if ((xEventGroupGetBits(dwin_event_group) & BIT_CON_STA_OK) == 0U) {
         return;
     }
-
-    if (esp_http_client_perform(client) == ESP_OK && resp.len > 0) {
-        {
-            cJSON *json = cJSON_Parse(local_response_buffer);
-            if (cJSON_IsArray(json)) {
-                int array_size    = cJSON_GetArraySize(json);
-                float new_usd_bay = 0, new_usd_sale = 0, new_eur_bay = 0, new_eur_sale = 0;
-                bool found_usd = false, found_eur = false;
-                for (int i = 0; i < array_size; i++) {
-                    cJSON *item = cJSON_GetArrayItem(json, i);
-                    cJSON *ccy  = cJSON_GetObjectItemCaseSensitive(item, "ccy");
-                    if (cJSON_IsString(ccy) && ccy->valuestring != NULL) {
-                        if (strcmp(ccy->valuestring, "USD") == 0) {
-                            found_usd = get_currency_rate(item, "buy", &new_usd_bay) &&
-                                        get_currency_rate(item, "sale", &new_usd_sale);
-                        } else if (strcmp(ccy->valuestring, "EUR") == 0) {
-                            found_eur = get_currency_rate(item, "buy", &new_eur_bay) &&
-                                        get_currency_rate(item, "sale", &new_eur_sale);
-                        }
-                    }
-                }
-                if (found_usd && found_eur) {
-                    set_currency_state(main_data, new_usd_sale, new_eur_sale);
-                    if (dwin_data_mutex != NULL) {
-                        xSemaphoreTake(dwin_data_mutex, portMAX_DELAY);
-                    }
-                    usd_Bay  = new_usd_bay;
-                    usd_Sale = new_usd_sale;
-                    eur_Bay  = new_eur_bay;
-                    eur_Sale = new_eur_sale;
-                    main_data->cur_value.updated_at_us = esp_timer_get_time();
-                    if (dwin_data_mutex != NULL) {
-                        xSemaphoreGive(dwin_data_mutex);
-                    }
-                    dwin_timer_set_periodic_event(UPDATE_CURRENCY, 60 * 60,
-                                                  RELOAD_COUNT);
-                }
-            }
-            cJSON_Delete(json);
-        }
+    const http_json_response_t response = read_http_json(SIMPLE_PRIVAT_API);
+    if (response.status == HTTP_JSON_NO_CLIENT) {
+        return;
     }
-
-    esp_http_client_cleanup(client);
+    if (response.status == HTTP_JSON_OK) {
+        currency_t rates = {0};
+        if (dwin_parse_currency_rates(response.body, &rates)) {
+            publish_currency_rates(data, &rates);
+        }
+        cJSON_Delete(response.body);
+    }
     dwin_timer_set_new_command(UPDATE_DATA_COMPLETE);
-    return;
-_end:
-    return;
 }

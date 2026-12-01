@@ -19,10 +19,11 @@ ap_handler(void *main_data, esp_event_base_t event_base, int32_t event_id, void 
             return;
         }
         wifi_event_ap_staconnected_t *event = (wifi_event_ap_staconnected_t *)event_data;
-        show_screen(STATION_JOINE, event->mac, SIZE_MAC);
+        show_screen_for(SERVER_SCREEN, STATION_JOINE, event->mac, SIZE_MAC);
         dwin_timer_set_new_command(STATION_JOINE);
-    } else if (event_id == WIFI_EVENT_AP_STADISCONNECTED) {
-        show_screen(UPDATE_DATA_COMPLETE, NULL, 0);
+    } else if (event_id == WIFI_EVENT_AP_STADISCONNECTED && event_data != NULL) {
+        const wifi_event_ap_stadisconnected_t *event = event_data;
+        show_screen_for(SERVER_SCREEN, STATION_LEAVE, event->mac, SIZE_MAC);
     }
 }
 

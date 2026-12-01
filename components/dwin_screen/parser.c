@@ -16,85 +16,47 @@ uint16_t dwin_help_get_color_temp(float temp)
 
 picture_t get_pic(unsigned int weather_id, bool night)
 {
-	switch (weather_id)	{
-	case 800:
-		if (night){
-			return  WEAT_CLEAR_NIGHT_PIC;
-		} else {
-			return  WEAT_CLEAR_DAY_PIC;
-		}
-	case 801:
-		if (night) {
-			return  WEAT_CLOUD_SMALL_NIGHT_PIC;
-		} else {
-			return  WEAT_CLOUD_SMALL_DAY_PIC;
-		}
-	case 802:
-		return  WEAT_CLOUD_MEDIUM_PIC;
-		break;
-	case 803:
-	case 804:
-		return  WEAT_CLOUD_HEAVY_PIC;
-	case 200:
-	case 201:
-	case 202:
-	case 210:
-	case 211:
-	case 212:
-	case 221:
-	case 230:
-	case 231:
-	case 232:
-		return  WEAT_THUNDER_PIC;
-	case 300:
-	case 301:
-	case 302:
-	case 310:
-	case 311:
-	case 312:
-	case 313:
-	case 314:
-	case 321:
-		if (night) {
-			return  WEAT_RAIN_MOON_PIC;
-		} else {
-			return  WEAT_RAIN_SUN_PIC;
-		}
-	case 500:
-	case 501:
-	case 502:
-	case 503:
-	case 504:
-	case 511:
-	case 520:
-	case 521:
-	case 522:
-	case 531:
-		return  WEAT_RAIN_PIC;
-	case 600:
-	case 601:
-	case 602:
-	case 611:
-	case 612:
-	case 615:
-	case 616:
-	case 620:
-	case 621:
-	case 622:
-		return  WEAT_SNOW_PIC;
-	case 701:
-	case 711:
-	case 721:
-	case 731:
-	case 741:
-	case 751:
-	case 761:
-	case 762:
-	case 771:
-	case 781:
-		return  WEAT_FOG_PIC;
-	default: return NO_WEATHER_PIC;
-	}
+    static const struct {
+        uint16_t first;
+        uint16_t last;
+        picture_t day;
+        picture_t night;
+    } ranges[] = {
+        {200, 202, WEAT_THUNDER_PIC, WEAT_THUNDER_PIC},
+        {210, 212, WEAT_THUNDER_PIC, WEAT_THUNDER_PIC},
+        {221, 221, WEAT_THUNDER_PIC, WEAT_THUNDER_PIC},
+        {230, 232, WEAT_THUNDER_PIC, WEAT_THUNDER_PIC},
+        {300, 302, WEAT_RAIN_SUN_PIC, WEAT_RAIN_MOON_PIC},
+        {310, 314, WEAT_RAIN_SUN_PIC, WEAT_RAIN_MOON_PIC},
+        {321, 321, WEAT_RAIN_SUN_PIC, WEAT_RAIN_MOON_PIC},
+        {500, 504, WEAT_RAIN_PIC, WEAT_RAIN_PIC},
+        {511, 511, WEAT_RAIN_PIC, WEAT_RAIN_PIC},
+        {520, 522, WEAT_RAIN_PIC, WEAT_RAIN_PIC},
+        {531, 531, WEAT_RAIN_PIC, WEAT_RAIN_PIC},
+        {600, 602, WEAT_SNOW_PIC, WEAT_SNOW_PIC},
+        {611, 612, WEAT_SNOW_PIC, WEAT_SNOW_PIC},
+        {615, 616, WEAT_SNOW_PIC, WEAT_SNOW_PIC},
+        {620, 622, WEAT_SNOW_PIC, WEAT_SNOW_PIC},
+        {701, 701, WEAT_FOG_PIC, WEAT_FOG_PIC},
+        {711, 711, WEAT_FOG_PIC, WEAT_FOG_PIC},
+        {721, 721, WEAT_FOG_PIC, WEAT_FOG_PIC},
+        {731, 731, WEAT_FOG_PIC, WEAT_FOG_PIC},
+        {741, 741, WEAT_FOG_PIC, WEAT_FOG_PIC},
+        {751, 751, WEAT_FOG_PIC, WEAT_FOG_PIC},
+        {761, 762, WEAT_FOG_PIC, WEAT_FOG_PIC},
+        {771, 771, WEAT_FOG_PIC, WEAT_FOG_PIC},
+        {781, 781, WEAT_FOG_PIC, WEAT_FOG_PIC},
+        {800, 800, WEAT_CLEAR_DAY_PIC, WEAT_CLEAR_NIGHT_PIC},
+        {801, 801, WEAT_CLOUD_SMALL_DAY_PIC, WEAT_CLOUD_SMALL_NIGHT_PIC},
+        {802, 802, WEAT_CLOUD_MEDIUM_PIC, WEAT_CLOUD_MEDIUM_PIC},
+        {803, 804, WEAT_CLOUD_HEAVY_PIC, WEAT_CLOUD_HEAVY_PIC},
+    };
+    for (size_t i = 0; i < sizeof(ranges) / sizeof(ranges[0]); i++) {
+        if (weather_id >= ranges[i].first && weather_id <= ranges[i].last) {
+            return night ? ranges[i].night : ranges[i].day;
+        }
+    }
+    return NO_WEATHER_PIC;
 }
 
 const char *parser_get_auth_mode(int authmode) {
@@ -125,4 +87,43 @@ const char *parser_get_rssi_description(int8_t rssi)
     if(rssi > -65)return "perf.";
 	else if(rssi > -85)return "good";
 	else return "bad";
+}
+
+
+static int decode_rtc_bcd(uint8_t value)
+{
+    const int tens = value >> 4;
+    const int units = value & 0x0F;
+    return tens <= 9 && units <= 9 ? tens * 10 + units : -1;
+}
+
+bool dwin_parse_rtc_time(const uint8_t *frame, size_t length, struct tm *result)
+{
+    if (frame == NULL || length < 14U || result == NULL) {
+        return false;
+    }
+    struct tm decoded = {
+        .tm_year = decode_rtc_bcd(frame[3]),
+        .tm_mon = decode_rtc_bcd(frame[4]),
+        .tm_mday = decode_rtc_bcd(frame[5]),
+        .tm_hour = decode_rtc_bcd(frame[7]),
+        .tm_min = decode_rtc_bcd(frame[8]),
+        .tm_sec = decode_rtc_bcd(frame[9]),
+        .tm_isdst = -1,
+    };
+    if (decoded.tm_year < 23 || decoded.tm_mon < 0 || decoded.tm_mon > 11 ||
+        decoded.tm_mday < 1 || decoded.tm_hour < 0 || decoded.tm_hour > 23 ||
+        decoded.tm_min < 0 || decoded.tm_min > 59 || decoded.tm_sec < 0 || decoded.tm_sec > 59) {
+        return false;
+    }
+
+    static const int month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap_day = decoded.tm_mon == 1 && decoded.tm_year % 4 == 0;
+    if (decoded.tm_mday > month_days[decoded.tm_mon] + leap_day) {
+        return false;
+    }
+
+    decoded.tm_year += 100;
+    *result = decoded;
+    return true;
 }

@@ -17,7 +17,7 @@ jobs:
       - name: Install host dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cppcheck libcjson-dev pkg-config
+          sudo apt-get install -y clang cppcheck libcjson-dev pkg-config nodejs python3-pil fonts-dejavu-core
           python3 -m venv "$RUNNER_TEMP/metrics"
           "$RUNNER_TEMP/metrics/bin/pip" install gcovr==8.8 lizard==1.24.3
           printf '%s\n' "$RUNNER_TEMP/metrics/bin" >> "$GITHUB_PATH"
@@ -26,6 +26,7 @@ jobs:
           mkdir -p build/reports
           {
             git rev-parse HEAD
+            node --version
             gcc --version
             clang --version
             cmake --version
@@ -35,7 +36,8 @@ jobs:
             pkg-config --modversion libcjson
           } > build/reports/versions.txt
           CC=gcc cmake -S tests/host -B build/host -DHOST_NETWORK_TESTS=ON \
-            -DHOST_COVERAGE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+            -DHOST_COVERAGE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DHOST_REQUIRE_NODE_TESTS=ON -DHOST_DWIN_ASSETS_TESTS=ON -DPython3_EXECUTABLE=/usr/bin/python3
           cmake --build build/host --parallel
           ctest --test-dir build/host --output-on-failure --no-tests=error \
             --output-junit "$PWD/build/reports/host-tests.xml"
@@ -46,7 +48,7 @@ jobs:
         run: |
           mkdir -p build/reports
           CC=clang cmake -S tests/host -B build/host-sanitizers -DHOST_NETWORK_TESTS=ON \
-            -DCMAKE_BUILD_TYPE=Debug -DHOST_SANITIZERS=ON
+            -DCMAKE_BUILD_TYPE=Debug -DHOST_SANITIZERS=ON -DHOST_REQUIRE_NODE_TESTS=ON
           cmake --build build/host-sanitizers --parallel
           ctest --test-dir build/host-sanitizers --output-on-failure --no-tests=error \
             --output-junit "$PWD/build/reports/sanitizers.xml"
@@ -60,7 +62,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           cppcheck --project=build/host/compile_commands.json --enable=warning,performance,portability \
-            --file-filter='components/*' -i components/core/tests -i components/dwin_screen/tests \
+            --file-filter="$PWD/components/*" -i "$PWD/components/core/tests" -i "$PWD/components/dwin_screen/tests" \
             --error-exitcode=1 2>&1 | tee build/reports/cppcheck.txt
         shell: bash
       - uses: actions/upload-artifact@v4

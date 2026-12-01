@@ -56,6 +56,8 @@ static void test_weather_picture_mapping(void) {
   assert(get_pic(299, false) == NO_WEATHER_PIC);
   assert(get_pic(322, false) == NO_WEATHER_PIC);
   assert(get_pic(799, false) == NO_WEATHER_PIC);
+  assert(get_pic(613, false) == NO_WEATHER_PIC);
+  assert(get_pic(614, true) == NO_WEATHER_PIC);
   assert(get_pic(805, false) == NO_WEATHER_PIC);
   assert(get_pic(999, false) == NO_WEATHER_PIC);
 }
@@ -82,10 +84,35 @@ static void test_rssi_categories(void) {
   assert(strcmp(parser_get_rssi_description(INT8_MIN), "bad") == 0);
 }
 
+static void test_rtc_validation(void) {
+  uint8_t frame[] = {0xAA, 0x9B, 0x5A, 0x24, 0x01, 0x29, 0x00,
+                     0x23, 0x59, 0x58, 0xCC, 0x33, 0xC3, 0x3C};
+  struct tm decoded;
+  assert(dwin_parse_rtc_time(frame, sizeof(frame), &decoded));
+  assert(decoded.tm_year == 124 && decoded.tm_mon == 1 && decoded.tm_mday == 29);
+  assert(decoded.tm_hour == 23 && decoded.tm_min == 59 && decoded.tm_sec == 58);
+  assert(decoded.tm_isdst == -1);
+  assert(!dwin_parse_rtc_time(frame, sizeof(frame) - 1U, &decoded));
+
+  frame[3] = 0x25;
+  assert(!dwin_parse_rtc_time(frame, sizeof(frame), &decoded));
+  frame[5] = 0x28;
+  frame[4] = 0x12;
+  assert(!dwin_parse_rtc_time(frame, sizeof(frame), &decoded));
+  frame[4] = 0x00;
+  frame[7] = 0x24;
+  assert(!dwin_parse_rtc_time(frame, sizeof(frame), &decoded));
+  frame[7] = 0x00;
+  frame[8] = 0x1A;
+  assert(!dwin_parse_rtc_time(frame, sizeof(frame), &decoded));
+  assert(decoded.tm_year == 124 && decoded.tm_mon == 1);
+}
+
 int main(void) {
   test_temperature_colors();
   test_weather_picture_mapping();
   test_wifi_auth_labels();
   test_rssi_categories();
+  test_rtc_validation();
   return 0;
 }
